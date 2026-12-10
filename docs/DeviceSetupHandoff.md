@@ -227,6 +227,13 @@ Unknown keys are ignored by readers; absent keys take the defaults shown.
     "catchupOffsetMinutes": 0,
     "vodEnabled": true,
     "channelProfileIds": [2],
+    "radioMetadata": {
+      "sources": [
+        { "id": "3F2A6C1E-8B4D-4C2A-9E1F-0A7B5C3D2E10", "url": "http://<lan-address>:<port>", "delaySeconds": 45, "token": "..." }
+      ],
+      "minRefreshSeconds": 30,
+      "liveUpdates": false
+    },
     "credential": { "apiKey": "...", "username": "...", "password": "..." }
   },
   "profiles": [
@@ -271,6 +278,14 @@ Notes:
 - `guideDays` uses the stored Guide Days value (1 to 14, or 0 for All
   Available). `channelProfileIds` holds the playlist's Dispatcharr Channel
   Profile (empty = all channels).
+- `radioMetadata` is the playlist's radio metadata sources, the object of
+  `docs/RadioMetadataSource.md` section 5.2, for every playlist type. It is
+  sent only when `sources` is not empty; absent leaves the receiver's
+  sources untouched. Each source entry adds `token` only when that source
+  has one; the token travels only inside the sealed payload. Source ids
+  compare without case. Fix Login payloads leave it out. Not implemented
+  yet on either platform (2026-12-10); until then readers ignore it like
+  any unknown key.
 - Profiles: `credential` is absent on the default profile and carries
   `apiKey`, `password`, or both otherwise (a receiver tries the key
   first). PIN fields are the same v2 hash and salt Dispatcharr Sync
@@ -292,7 +307,9 @@ Non-interactive, with a progress line on screen:
 
 1. "Connecting to your server": add the playlist through the normal Add
    Playlist save path (it loads the channels, which is the connection
-   test), then store the catch-up offset. On failure: "Setup did not
+   test), then store the catch-up offset and, when sent, the radio
+   metadata sources, each token stored as one entered on this device
+   (`docs/RadioMetadataSource.md` section 5.1). On failure: "Setup did not
    finish" with the error, Retry (re-applies the same payload), and Cancel.
    Playlist id: when a playlist here already has `playlist.id`, it is the
    same playlist and is updated in place (Replace, "Updating your
@@ -473,7 +490,8 @@ On the phone or tablet:
    ```
 
    The other `playlist` fields are sent as in a setup (readers before Fix
-   Login need `type`, `name`, and `url`); the receiver uses only `id` and
+   Login need `type`, `name`, and `url`), except `radioMetadata`, which is
+   left out so its tokens are not sent; the receiver uses only `id` and
    `credential`.
 4. Success: "Sent. <device name> is signing in."
 

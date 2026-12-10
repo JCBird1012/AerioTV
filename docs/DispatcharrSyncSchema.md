@@ -32,6 +32,10 @@ rule 2).
 v3 note (2026-11-05): the key is named for the signed-in Dispatcharr user, `<user>.aeriotv`
 (section 2.1), instead of `app.molinete.aerio`. The value is unchanged, so `schemaVersion` stays 3.
 The first device on the new release moves the record once (section 6.5).
+v3 note (2026-12-10): new category `radioMetadata` (section 4.11b): a Dispatcharr playlist's radio
+metadata sources (`docs/RadioMetadataSource.md`), URLs included and tokens never (owner decision:
+source URLs are not secrets). A new category inside the key, so `schemaVersion` stays 3. Not
+implemented yet on either platform.
 
 ## 1. What it is
 
@@ -44,7 +48,8 @@ see the same favorites, progress, and reminders.
   Dispatcharr user and syncs under its own token through `users/me/app-data/`. The admin is just
   another user. A profile signing in alone on another device gets the same data.
 - Only Dispatcharr playlists use this provider. Xtream Codes and M3U stay on iCloud or Drive.
-- Playlist definitions and credentials are NEVER stored here (section 9).
+- Playlist definitions and credentials are NEVER stored here (section 9). A playlist's radio
+  metadata sources, a setting rather than part of its definition, are (section 4.11b).
 
 ### 1.1 Server facts this design depends on
 | Fact | Value |
@@ -64,7 +69,7 @@ see the same favorites, progress, and reminders.
 
 ONE App Data key, `<user>.aeriotv` (section 2.1), holds every category as a sub-object (section 3): settings,
 profiles, reminders, watchlist, hiddenTitles, hiddenGroups, groupOrder, collections, remoteMap,
-radioDefault, tmdbKey, favorites, recents, progress, and syncProviders (section 10b). It is written with the profile's own token to
+radioDefault, tmdbKey, radioMetadata, favorites, recents, progress, and syncProviders (section 10b). It is written with the profile's own token to
 `users/me/app-data/<user>.aeriotv/`. Before 2026-11-05 the key was `app.molinete.aerio` (the
 legacy key, moved by section 6.5); the v1 and v2 key names below keep that legacy prefix.
 
@@ -118,6 +123,7 @@ Categories (the "Key" column below is the v1 key name; in v2 the category name i
 | `app.molinete.aerio.collections` | Channel Collections (named channel sets shown as Live TV filter pills) | Yes | On | Exists on both platforms (Apple ChannelCollectionsStore in Features/Home/FavoritesStore.swift, Android `channel_collections` in AppPreferences); device-local today on both |
 | `app.molinete.aerio.profiles` | Profile roster (written by Admin and Standard profiles, section 4.12) | Yes | On | Device pickers (section 5) |
 | `tmdbKey` (v3 only, no v1 key) | TMDB API key (section 4.13) | Yes | On, no Sync Categories row | Owner exception (2026-11-13): the one secret synced here, so a user's key reaches all their devices |
+| `radioMetadata` (v3 only, no v1 key) | Radio metadata sources of the playlist (section 4.11b) | Yes | On, no row of its own: follows the item that syncs playlists | Owner decision (2026-12-10): lets Apple and Android devices share the sources, which iCloud and Drive alone cannot |
 
 Device-local, never synced here (nor through iCloud or Drive), and why:
 - Kept Live / background Radio auto-start: tied to one device's power and network.
@@ -490,6 +496,40 @@ Row: `[id:string, name:string(max 40 B), placement:"b"|"e", members:int[]]`, row
 - `members`: Dispatcharr channel ids in collection order. Stale ids (channel gone) stay, as both stores keep them today.
 - The active collection filter (`selectedGroup` = `collection:<id>`) is device-local and not synced.
 
+### 4.11b radioMetadata (owner decision 2026-12-10)
+```json
+{"sources":[{"id":"3F2A6C1E-8B4D-4C2A-9E1F-0A7B5C3D2E10","url":"http://192.168.1.10:8080","delaySeconds":45}],"minRefreshSeconds":30,"liveUpdates":false}
+```
+- The radio metadata sources of the playlist whose server holds this key: exactly the
+  `radioMetadata` object of `docs/RadioMetadataSource.md` section 5.2, with its names, types,
+  defaults, and rules (`sources` in priority order, an empty array means off, source ids compare
+  without case). Nesting depth 6, inside the section 3 limit.
+- Source URLs are stored, LAN addresses included: they are not secrets (section 9). Tokens never
+  are; they sync as `docs/RadioMetadataSource.md` section 5.2 says, and a token that has not
+  reached a device is entered there.
+- Scope: a playlist setting, not a per-profile one. Like `syncProviders` (section 10b), only a
+  session of the base (signed-in) profile writes or applies it, under that user's own key. A
+  sub-profile session round-trips it untouched.
+- Gate: no Sync Categories row of its own. It follows the item that syncs playlists (Apple:
+  Playlists & Servers), so the sources travel with the playlist on every provider.
+- Writes: a device writes the category when these settings change for the playlist, and seeds an
+  absent category from its own value. A change made while another profile is active applies on
+  the device at once and is kept as an unsent local change with its edit time (persisted per
+  playlist). On the next base-profile session it participates in the normal whole-value merge
+  (section 6.1 item 3): if its edit time is newer, the local value is kept and written; if the
+  server value is newer, the server value applies and replaces the pending local value. A device
+  with no sources never creates it: a fresh empty copy would read as turning radio metadata off on
+  every other device.
+- First pull (section 10a, Rule 2): an empty `sources` on the first read counts as empty data, so
+  local is pushed up. After the first read, an empty copy is a real change and applies.
+- Merge: one whole value, by section 6.1. Never trimmed (section 8), never forced, and no part of
+  the setup choice (section 10a, Rule 4).
+- Precedence (section 10a, Rule 1): with Dispatcharr Sync on for the playlist's user, this copy wins
+  over the `radioMetadata` object in the playlist's iCloud or Drive record, which keeps being
+  written as a backup.
+- Logs carry counts only, never a URL: `[DSYNC] radioMetadata applied sources=<n>` or
+  `[DSYNC] radioMetadata seeded from local sources=<n>`.
+
 ### 4.12 profiles (Admin and Standard profiles)
 Read and written by any session whose active profile is Admin or Standard, under that profile's own
 user (`users/me/`), so each full-access user's key carries its own copy of the roster. A Child
@@ -833,6 +873,7 @@ Per-category estimates (unchanged from v1):
 | remoteMap | about 20 entries | 0.8 KB | Yes |
 | radioDefault | | 0.2 KB | Yes |
 | tmdbKey | one key (32 characters, or a token of about 250) | 0.4 KB | Yes |
+| radioMetadata | 3 sources x 110 B plus 50 B | 0.4 KB | Yes |
 | profiles | 6 x 130 B rows plus up to 25 x 30 B `removed` tombstones | 1.8 KB | Yes |
 | collections | 10 collections x (60 B header + 40 members x 5 B) | 2.8 KB | Yes |
 | Total | | about 59 KB (worst case about 62 KB) | Under 128 KiB (new per-key cap) |
@@ -842,8 +883,8 @@ Trim order on a 413, one step per retry (no trimming before the first PUT):
 2. recents: down to 25.
 3. watchlist and hiddenTitles: oldest first down to 300 each, then down to 150 each.
 4. favorites: down to 500 (from the end of the list).
-Reminders, settings, collections, hiddenGroups, groupOrder, profiles, remoteMap, radioDefault, and
-tmdbKey are never trimmed. After the last step still fails: "Sync data too large".
+Reminders, settings, collections, hiddenGroups, groupOrder, profiles, remoteMap, radioDefault,
+tmdbKey, and radioMetadata are never trimmed. After the last step still fails: "Sync data too large".
 
 ## 9. Security
 
@@ -852,6 +893,9 @@ tmdbKey are never trimmed. After the last step still fails: "Sync data too large
   any credential of a user can read all of that user's keys. That is why credentials are never stored
   here, by decision (2026-11-10).
 - Never stored: passwords, Dispatcharr API keys, JWTs, refresh tokens, playlist URLs, LAN URLs, SSIDs, raw PINs, or any other secret.
+- Radio metadata source URLs are not secrets and are stored, LAN addresses included (section 4.11b,
+  owner decision 2026-12-10). "LAN URLs" above means a playlist's local URL. Source tokens are
+  never stored.
 - PIN: SHA-256 with a per-user random 16-byte salt (section 4.12). This deters casual viewing
   only: a 4 to 6 digit or direction PIN is brute-forceable offline, so a PIN gates profiles in the
   app, never protects data. Copy in Settings states that admins can view synced data.
@@ -876,7 +920,8 @@ tmdbKey are never trimmed. After the last step still fails: "Sync data too large
 | `RemoteControlStore.mapKey` | remoteMap.tv | Must match the 4.10 shape exactly |
 | `RadioModeSession.byDefaultKey` | radioDefault.on | |
 | Keychain `tmdbAPIKey` (iCloud Keychain) | tmdbKey.apiKey | Not in iCloud KVS; `tmdbAPIKeyEditedAt` (UserDefaults, Unix seconds) holds the last local edit time |
-| servers, credentials categories | not synced here | Stay on iCloud |
+| servers, credentials categories | not synced here | Stay on iCloud, except a Dispatcharr playlist's `radioMetadata` (next row) |
+| The playlist's `radioMetadata` object (iCloud record and UserDefaults, `docs/RadioMetadataSource.md` section 5) | radioMetadata | Not implemented yet. Tokens stay in iCloud Keychain |
 
 ### 10.2 Android (DriveSyncManager.kt, SyncSnapshots.kt)
 | Android today | Schema | Notes |
@@ -894,7 +939,8 @@ tmdbKey are never trimmed. After the last step still fails: "Sync data too large
 | PreferencesSnapshot `tmdbApiKey` | not synced | No longer written (it was cleartext); still read for one version so an older snapshot restores it, then dropped |
 | CredentialsSnapshot `tmdbKey`, `tmdbUpdatedAt` (2026-11-13) | tmdbKey.apiKey | Carried whenever Google Drive Sync is on, whatever the Credentials item says; with that item off, only these two fields are applied or changed (the write rebuilds the file's envelope, as every Drive write does) and the entries stay as Drive has them. `tmdbUpdatedAt` is the key's edit time as a number in Unix milliseconds (0 when unknown), never the push time. Newest edit wins by the section 4.13 rule |
 | ChannelCollection id, name, memberIds, placement (AppPreferences `channel_collections`, in Drive as `channelCollections.v1` since 2026-10-27) | collections row | Same conversion as Apple |
-| Playlists, Credentials | not synced here | Stay on Drive |
+| Playlists, Credentials | not synced here | Stay on Drive, except a Dispatcharr playlist's `radioMetadata` (next row) |
+| The playlist's `radioMetadata` object (Drive playlist record, `docs/RadioMetadataSource.md` section 5) | radioMetadata | Not implemented yet; Android names are added then. Tokens stay out (Drive Credentials file) |
 
 ## 10a. Coexistence with Drive and iCloud
 
@@ -907,11 +953,11 @@ Two independent switches (owner decision 2026-10-29), no single-choice "sync pro
 4. With both on, Settings shows under the Dispatcharr Sync section: "Dispatcharr Sync takes precedence for shared data on this server. Google Drive keeps a backup." Sync Categories is one shared list for both.
 5. Migration from the old single choice (Android key `sync_provider`): `dispatcharr` reads as Dispatcharr Sync on; `drive`, `off`, or unset read as off. Drive Sync keeps its own stored value in every case. The old key is dropped the first time the Dispatcharr switch is written.
 
-Rule 1, precedence. For a Dispatcharr playlist whose active user has Dispatcharr Sync on, Dispatcharr Sync takes precedence for every category both providers carry: favorites, recents, collections, watch progress, reminders, watchlist, hidden titles, hidden groups, group order, radio default, remote map, and settings. Drive (or iCloud) keeps owning playlists and credentials, and every category for non-Dispatcharr playlists. Drive keeps pushing its full snapshot as a backup; a Drive pull does not apply a Dispatcharr-owned category.
+Rule 1, precedence. For a Dispatcharr playlist whose active user has Dispatcharr Sync on, Dispatcharr Sync takes precedence for every category both providers carry: favorites, recents, collections, watch progress, reminders, watchlist, hidden titles, hidden groups, group order, radio default, remote map, settings, and radio metadata sources (the `radioMetadata` object inside the playlist record, section 4.11b). Drive (or iCloud) keeps owning the rest of playlists, credentials, and every category for non-Dispatcharr playlists. Drive keeps pushing its full snapshot as a backup; a Drive pull does not apply a Dispatcharr-owned category.
 
 Ownership predicate (Android `DispatcharrSyncManager.ownsCategory`, pure rule `DsyncCoexistence.owns`): true when all of these hold:
 
-1. the Drive category carries at least one key of this schema (Favorites, Watch Progress, Reminders, Watchlist, App Preferences; never Playlists or Credentials),
+1. the Drive category carries at least one key of this schema (Favorites, Watch Progress, Reminders, Watchlist, App Preferences; never Credentials, and of Playlists only the playlist's `radioMetadata` object, owned apart from the rest of the record),
 2. the active playlist is Dispatcharr,
 3. Dispatcharr Sync is on for that playlist's active user, and
 4. this device has completed at least one Dispatcharr pull for that user (persisted per playlist and profile).
@@ -1118,7 +1164,7 @@ replace cancelled: Drive backup did not apply (<category>)`. The flag
 clears per key on a successful PUT. Log lines:
 `[DSYNC] force push <key> rows=<n> (user chose Google Drive)` and, for an
 empty key, `[DSYNC] force push <key> rows=0 (empty, mirrors Google Drive)`.
-Profiles, remoteMap, radioDefault, and tmdbKey are not forced.
+Profiles, remoteMap, radioDefault, tmdbKey, and radioMetadata are not forced.
 
 Mirror details (2026-11-01). Every shared Drive file applies with replace
 semantics for this choice. Preferences: a setting, recents list,
@@ -1344,7 +1390,7 @@ unchanged. With Google Drive also on (and signed in), "Push to both"
 follows. Each asks first (Push or Pull, and Cancel). The keys covered are
 the forced-replace keys (`DsyncCoexistence.FORCE_KEYS`) whose Sync
 Categories item is not Off (`DsyncManual.keys`); Profiles, remoteMap,
-radioDefault, and tmdbKey are never forced, and an Off item neither pushes nor pulls.
+radioDefault, tmdbKey, and radioMetadata are never forced, and an Off item neither pushes nor pulls.
 1. Push to Dispatcharr: the forced replace (Rule 4 semantics, empty keys
    included, no server rows merged) for the base user, sent at once. Log
    `[DSYNC] manual push <key> rows=<n>` then the put status line. A key
