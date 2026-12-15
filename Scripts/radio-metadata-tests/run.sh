@@ -11,6 +11,7 @@ SRC=../../Shared/RadioMetadata
 OUT=$(mktemp -d)
 xcrun swiftc -swift-version 6 -O -o "$OUT/radio_metadata_tests" \
     main.swift \
+    ../../Networking/RedirectAuthPolicy.swift \
     "$SRC/RadioMetadataWire.swift" \
     "$SRC/RadioMetadataSettings.swift" \
     "$SRC/RadioMetadataTransport.swift" \

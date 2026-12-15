@@ -293,9 +293,29 @@ enum SetupProtocol {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            sources = (try? c.decodeIfPresent([Source].self, forKey: .sources)) ?? []
+            // The handoff never sends an off value. Keep the first usable
+            // entry per id, including its token, or ignore the entire part
+            // rather than clearing an existing playlist's credentials.
+            var seen = Set<String>()
+            for entry in try c.decode([LossySource].self, forKey: .sources) {
+                guard var source = entry.source else { continue }
+                source.id = source.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !source.id.isEmpty, case .success(let url) = RadioMetadataURL.validate(source.url),
+                      seen.insert(source.id.lowercased()).inserted else { continue }
+                source.url = url.absoluteString
+                sources.append(source)
+            }
+            guard !sources.isEmpty else {
+                throw DecodingError.dataCorruptedError(forKey: .sources, in: c, debugDescription: "No usable radio sources")
+            }
             minRefreshSeconds = (try? c.decodeIfPresent(Int.self, forKey: .minRefreshSeconds)) ?? 30
             liveUpdates = (try? c.decodeIfPresent(Bool.self, forKey: .liveUpdates)) ?? false
+        }
+
+        /// One entry of `sources`; nil when it is not a valid source.
+        private struct LossySource: Decodable {
+            let source: Source?
+            init(from decoder: Decoder) throws { source = try? Source(from: decoder) }
         }
     }
 

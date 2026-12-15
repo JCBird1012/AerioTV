@@ -7181,6 +7181,7 @@ struct MainTabView: View {
                             trackLine: meta.trackLine(for: ch.id),
                             status: radio.statusLine,
                             artURL: meta.logo(for: ch)?.absoluteString,
+                            radioArtworkURL: meta.artworkURL(for: ch.id),
                             isPlaying: (!p.isPaused || radio.isBuffering) && !radio.isFailed,
                             showTransport: true,
                             detailLines: radio.isFailed ? [radio.retryLine] : [],
@@ -8055,7 +8056,7 @@ struct MainTabView: View {
 
     private var tabContentView: some View {
         TabView(selection: tabSelection) {
-            ChannelListView()
+            ChannelListView(isSelected: selectedTab == .liveTV)
                 .aerioPadHidesSystemTabBar()
                 #if os(tvOS)
                 // The in-place Search covers this tab but the guide stayed

@@ -63,7 +63,7 @@ enum RadioMetadataFailure: Error, Equatable, Sendable {
         let err = RadioMetadataErrorBody.parse(body)
         var retryAfter: TimeInterval?
         if let raw = headers["retry-after"]?.trimmingCharacters(in: .whitespaces), let n = Int(raw), n >= 0 {
-            retryAfter = TimeInterval(n)
+            retryAfter = min(TimeInterval(n), RadioMetadataRules.maxRetryAfter)
         }
         return .status(status, code: err.code, retryAfter: retryAfter)
     }

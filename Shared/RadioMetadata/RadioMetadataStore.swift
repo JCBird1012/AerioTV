@@ -9,8 +9,8 @@
 //    - each token: Keychain `radioMetadataToken_<source id>`, a local item
 //      plus a synchronizable copy under the same rules as `apiKey_<id>` and
 //      `password_<id>` (Credentials sync)
-//    - the resolve matches: a file per playlist in Application Support,
-//      never synced
+//    - the resolve matches: a file per playlist in Application Support
+//      (Caches on tvOS), never synced
 //  Never logs a URL or a token.
 
 import Foundation
@@ -73,9 +73,8 @@ enum RadioMetadataStore {
         if on { UserDefaults.standard.set(true, forKey: pendingKey(playlistID)) } else { UserDefaults.standard.removeObject(forKey: pendingKey(playlistID)) }
     }
 
-    /// Stores the settings. A user edit stamps its time, marks it unsent
-    /// for Dispatcharr Sync, and pushes the playlist record to iCloud; an
-    /// applied copy only marks the object as received here.
+    /// Only a user edit is pending for Dispatcharr. The iCloud playlist
+    /// backup follows both user edits and a changed Dispatcharr copy.
     static func save(_ new: RadioMetadataSettings, for playlistID: UUID, origin: Origin) {
         let ud = UserDefaults.standard
         let old = settings(for: playlistID)
@@ -100,7 +99,7 @@ enum RadioMetadataStore {
         debugLog("[RADIO-META] settings \(origin.rawValue) for \(playlistID.uuidString.prefix(8)): sources=\(new.sources.count) minRefresh=\(new.minRefreshSeconds) live=\(new.liveUpdates)")
         NotificationCenter.default.post(name: .radioMetadataSettingsDidChange, object: nil,
                                         userInfo: ["playlistID": playlistID, "origin": origin.rawValue])
-        if origin == .user { pushPlaylistRecords() }
+        if origin == .user || origin == .dispatcharrSync { pushPlaylistRecords() }
     }
 
     /// One source's Delay, as the user set it (Settings or by ear).
@@ -130,7 +129,7 @@ enum RadioMetadataStore {
 
     // MARK: Tokens
 
-    private nonisolated static var credentialsSyncOn: Bool {
+    nonisolated static var credentialsSyncOn: Bool {
         UserDefaults.standard.bool(forKey: "iCloudSyncEnabled") && SyncCategory.credentials.isEnabled
     }
 
@@ -144,24 +143,34 @@ enum RadioMetadataStore {
     /// token stays on the device it was entered on (section 5.2), so a
     /// synced copy left from before is never used, and clearing the token
     /// here really clears it. Nil when none.
-    nonisolated static func token(for sourceID: String) -> String? {
+    nonisolated static func token(for sourceID: String, url: URL) -> String? {
         let key = tokenKey(sourceID)
-        let raw = credentialsSyncOn ? ServerConnection.resolveCredential(key: key, fallback: "") : (KeychainHelper.load(key: key) ?? "")
-        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? nil : t
+        if credentialsSyncOn, let token = RadioMetadataToken.read(KeychainHelper.load(key: key, synchronizable: true), for: url) {
+            return token
+        }
+        return RadioMetadataToken.read(KeychainHelper.load(key: key), for: url)
     }
 
     /// A token entered (or received) on this device: kept locally, and in
     /// iCloud Keychain while Credentials sync is on. Empty clears it.
-    static func setToken(_ raw: String?, for sourceID: String, origin: Origin = .user) {
+    static func setToken(_ raw: String?, for sourceID: String, url: URL, origin: Origin = .user) {
         let token = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard token != (self.token(for: sourceID) ?? "") else { return }
         let slot = tokenKey(sourceID)
         if token.isEmpty {
-            deleteToken(for: sourceID, includingSynced: credentialsSyncOn)
+            // A cloud copy may already belong to the new address while
+            // this device is still editing the old one.
+            let local = RadioMetadataToken.read(KeychainHelper.load(key: slot), for: url) != nil
+            let synced = credentialsSyncOn && RadioMetadataToken.read(KeychainHelper.load(key: slot, synchronizable: true), for: url) != nil
+            guard local || synced else { return }
+            if local {
+                KeychainHelper.delete(slot)
+                UserDefaults.standard.removeObject(forKey: tokenChangedAtKey(sourceID))
+            }
+            if synced { KeychainHelper.delete(slot, synchronizable: true) }
         } else {
-            KeychainHelper.save(token, for: slot)
-            if credentialsSyncOn { KeychainHelper.save(token, for: slot, synchronizable: true) }
+            guard let value = RadioMetadataToken.storedValue(token, for: url) else { return }
+            KeychainHelper.save(value, for: slot)
+            if credentialsSyncOn { KeychainHelper.save(value, for: slot, synchronizable: true) }
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: tokenChangedAtKey(sourceID))
         }
         debugLog("[RADIO-META] token \(token.isEmpty ? "cleared" : "set") for source \(sourceID.prefix(8)) (\(origin.rawValue))")
@@ -210,9 +219,11 @@ enum RadioMetadataStore {
     static func handoffPart(for playlistID: UUID) -> SetupProtocol.RadioMetadataPart? {
         let s = settings(for: playlistID)
         guard s.isOn else { return nil }
-        let sources = s.sources.map {
-            SetupProtocol.RadioMetadataPart.Source(id: $0.id, url: $0.url, delaySeconds: $0.delaySeconds, token: token(for: $0.id))
+        let sources = s.sources.compactMap { source -> SetupProtocol.RadioMetadataPart.Source? in
+            guard case .success(let url) = RadioMetadataURL.validate(source.url) else { return nil }
+            return .init(id: source.id, url: source.url, delaySeconds: source.delaySeconds, token: token(for: source.id, url: url))
         }
+        guard !sources.isEmpty else { return nil }
         debugLog("[SETUP] payload radioMetadata sources=\(sources.count) tokens=\(sources.filter { $0.token != nil }.count)")
         return SetupProtocol.RadioMetadataPart(sources: sources, minRefreshSeconds: s.minRefreshSeconds, liveUpdates: s.liveUpdates)
     }
@@ -225,9 +236,13 @@ enum RadioMetadataStore {
             "minRefreshSeconds": part.minRefreshSeconds,
             "liveUpdates": part.liveUpdates,
         ]
-        save(RadioMetadataSettings(jsonObject: object), for: playlistID, origin: .handoff)
+        let settings = RadioMetadataSettings(jsonObject: object)
+        guard settings.isOn else { return }
+        save(settings, for: playlistID, origin: .handoff)
         for s in part.sources {
-            if let t = s.token, !t.isEmpty { setToken(t, for: s.id, origin: .handoff) }
+            if let t = s.token, !t.isEmpty, case .success(let url) = RadioMetadataURL.validate(s.url) {
+                setToken(t, for: s.id, url: url, origin: .handoff)
+            }
         }
     }
 
@@ -244,9 +259,10 @@ enum RadioMetadataStore {
 final class RadioMetadataFileCacheStore: RadioMetadataCacheStore {
     static let shared = RadioMetadataFileCacheStore()
 
+    /// Application Support, or Caches on tvOS, which has no writable
+    /// Application Support (AppCacheDirectory).
     private var directory: URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-        return base.appendingPathComponent("RadioMetadata", isDirectory: true)
+        AppCacheDirectory.url.appendingPathComponent("RadioMetadata", isDirectory: true)
     }
 
     private func file(_ playlistID: String) -> URL? {

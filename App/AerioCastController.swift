@@ -3430,19 +3430,15 @@ struct RemoteSessionSheet: View {
         let _ = nowNext.bind(channelID)
         ZStack {
             Color.black.ignoresSafeArea()
-            Group {
-                if mode == .idle { idleContent } else { playingContent }
+            if transport == .radio {
+                // A square cover plus the controls can exceed a small phone
+                // or landscape sheet. Keep all actions within reach.
+                ScrollView { sheetContent }
+                    .scrollBounceBehavior(.basedOnSize)
+            } else {
+                sheetContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 22)
-            .padding(.bottom, 8)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.height
-            } action: { height in
-                let rounded = (height * 2).rounded() / 2
-                if abs(contentHeight - rounded) > 0.5 { contentHeight = rounded }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .presentationDetents([.height(contentHeight), .large])
         .presentationDragIndicator(.visible)
@@ -3465,6 +3461,20 @@ struct RemoteSessionSheet: View {
                 CastOptionsSheet(cast: AerioCastController.shared, airPlayItem: item, airPlay: true,
                                  radio: transport == .radio)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
+        Group {
+            if mode == .idle { idleContent } else { playingContent }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            let rounded = (height * 2).rounded() / 2
+            if abs(contentHeight - rounded) > 0.5 { contentHeight = rounded }
         }
     }
 
@@ -3667,27 +3677,50 @@ struct RemoteSessionSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var headerLogo: some View {
+        if let url = transport == .radio ? item.flatMap({ radioMeta.logo(for: $0) }) : artURL.flatMap({ URL(string: $0) }) {
+            AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { image in
+                image.resizable().scaledToFit()
+            } placeholder: { transportGlyph }
+            .frame(maxWidth: 140, maxHeight: 72)
+        } else {
+            transportGlyph
+        }
+    }
+
     private var header: some View {
         VStack(spacing: 4) {
-            if let art = artURL, let url = URL(string: art) {
-                AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { image in
-                    image.resizable().scaledToFit()
-                } placeholder: {
-                    transportGlyph
-                }
-                .frame(maxWidth: 140, maxHeight: 72)
-            } else {
-                transportGlyph
-            }
-            Text(channelName)
-                .scaledFont(.title3.weight(.bold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-            if transport == .radio, let line = radioMeta.trackLine(for: channelID) {
-                Text(line)
-                    .scaledFont(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
+            if transport == .radio, let song = radioMeta.song(for: channelID) {
+                RadioTrackArtwork(url: radioMeta.artworkURL(for: channelID), side: 168) { headerLogo }
+                    .padding(.bottom, 8)
+                Text(verbatim: song.track.title)
+                    .scaledFont(.title3.weight(.bold))
+                    .foregroundStyle(.white)
                     .lineLimit(2)
+                if let artist = song.secondLine {
+                    Text(verbatim: artist)
+                        .scaledFont(.body.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                }
+                if let album = song.track.album {
+                    Text(verbatim: album)
+                        .scaledFont(.subheadline)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(1)
+                }
+                Text(channelName)
+                    .scaledFont(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.top, 4)
+            } else {
+                headerLogo
+                Text(channelName)
+                    .scaledFont(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
             }
             Text(statusText)
                 .scaledFont(.subheadline)
@@ -5688,6 +5721,7 @@ struct RemoteSessionCard: View {
     var trackLine: String? = nil
     let status: String
     var artURL: String? = nil
+    var radioArtworkURL: URL? = nil
     let isPlaying: Bool
     /// Android parity (CastMiniController.showTransport): hidden while nothing
     /// is playing on the other screen yet, since there is nothing to pause.
@@ -5712,19 +5746,21 @@ struct RemoteSessionCard: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.black.opacity(0.25))
-                if let artURL, let url = URL(string: artURL) {
-                    AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
+                RadioTrackArtwork(url: radioArtworkURL, side: 44) {
+                    if let artURL, let url = URL(string: artURL) {
+                        AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            Image(systemName: transport.glyph)
+                                .font(.system(size: 20))
+                                .foregroundStyle(ThemeManager.shared.accent)
+                        }
+                        .frame(width: 38, height: 38)
+                    } else {
                         Image(systemName: transport.glyph)
-                            .font(.system(size: 20))  // glyph in a fixed box: not text, stays fixed
+                            .font(.system(size: 20))
                             .foregroundStyle(ThemeManager.shared.accent)
                     }
-                    .frame(width: 38, height: 38)
-                } else {
-                    Image(systemName: transport.glyph)
-                        .font(.system(size: 20))  // glyph in a fixed box: not text, stays fixed
-                        .foregroundStyle(ThemeManager.shared.accent)
                 }
             }
             .frame(width: 44, height: 44)

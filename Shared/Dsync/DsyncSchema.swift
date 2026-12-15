@@ -15,8 +15,10 @@ import Foundation
 import CryptoKit
 
 enum DsyncKey: String, CaseIterable, Sendable {
+    /// Per playlist, gated by Playlists & Servers rather than a profile's preferences.
+    case radioMetadata
     case favorites, recents, progress, reminders, watchlist, hiddenTitles, hiddenGroups, groupOrder,
-         settings, remoteMap, radioDefault, collections, profiles, tmdbKey, radioMetadata
+         settings, remoteMap, radioDefault, collections, profiles, tmdbKey
 
     var suffix: String { rawValue }
 

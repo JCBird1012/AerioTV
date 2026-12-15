@@ -527,7 +527,9 @@ Row: `[id:string, name:string(max 40 B), placement:"b"|"e", members:int[]]`, row
   the setup choice (section 10a, Rule 4).
 - Precedence (section 10a, Rule 1): with Dispatcharr Sync on for the playlist's user, this copy wins
   over the `radioMetadata` object in the playlist's iCloud or Drive record, which keeps being
-  written as a backup.
+  written as a backup. On Apple, ownership of this field follows the playlist's base user's
+  first pull even while a different playlist is active, since importing a playlist record
+  also updates inactive playlists.
 - Logs carry counts only, never a URL: `[DSYNC] radioMetadata applied sources=<n>` or
   `[DSYNC] radioMetadata seeded from local sources=<n>`.
 

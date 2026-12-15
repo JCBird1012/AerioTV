@@ -3,17 +3,17 @@
 //
 //  Radio metadata sources in the app (docs/RadioMetadataSource.md
 //  section 5): feeds the engine the active playlist's settings and radio
-//  channels, the channel being listened to, the app's state, and battery
-//  saver, and publishes what to show for that channel. Now playing data
+//  channels, listening and list visibility, the app's state, and battery
+//  saver, and publishes what to show. Now playing data
 //  lives in memory only; it never reaches the EPG cache or GuideStore.
 //
 //  Listening (section 5.3) is the channel Radio Mode plays, or a radio
-//  channel playing alone in the full-screen player. Browsing arrives with
-//  the later step of section 5.5.
+//  channel playing alone in the full-screen player.
 
 import AVFoundation
 import Combine
 import Foundation
+import Network
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -35,6 +35,12 @@ final class RadioNowPlayingCenter: ObservableObject {
     private var ticker: Timer?
     private var started = false
     private var appActive = true
+    private var listVisible = false
+    private var pathMonitor: NWPathMonitor?
+    private var allowsBrowsing = false
+    /// Only mounted radio rows subscribe. A clock tick can cross a delayed
+    /// track boundary even without a new response.
+    let rowUpdates = PassthroughSubject<Void, Never>()
 
     private init() {
         let transport = RadioMetadataURLSessionTransport()
@@ -62,6 +68,16 @@ final class RadioNowPlayingCenter: ObservableObject {
             .store(in: &bag)
         NotificationCenter.default.publisher(for: .radioMetadataSettingsDidChange)
             .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshInputs() }
+            .store(in: &bag)
+        // Defaults notifications run on the writer's queue (including EPG
+        // cache workers). Hop to main before the first actor-isolated closure.
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: DispatchQueue.main)
+            .map { _ in RadioMetadataStore.credentialsSyncOn }
+            .prepend(RadioMetadataStore.credentialsSyncOn)
+            .removeDuplicates()
+            .dropFirst()
             .sink { [weak self] _ in self?.refreshInputs() }
             .store(in: &bag)
         RadioModeSession.shared.$isActive
@@ -103,8 +119,23 @@ final class RadioNowPlayingCenter: ObservableObject {
 
     /// The track line for the Radio Mode card, sheet, and banner.
     func trackLine(for channelID: String?) -> String? {
-        guard let channelID, let c = current, c.channelKey == channelID else { return nil }
-        return c.trackLine
+        song(for: channelID)?.trackLine
+    }
+
+    func song(for channelID: String?) -> RadioNowPlaying? {
+        guard let channelID, current?.channelKey == channelID else { return nil }
+        return current
+    }
+
+    /// Permit a cover served by the configured metadata service itself
+    /// (including LAN hosts), or an ordinary allowed image target.
+    func artworkURL(for channelID: String?) -> URL? {
+        guard let song = song(for: channelID), let url = song.track.artworkURL,
+              url.user == nil, url.password == nil else { return nil }
+        let key = engine.assignments[song.channelKey]?.source
+        let source = engine.config?.sources.first { $0.key == key }
+        if let source, let origin = RadioMetadataURL.origin(source.url), RadioMetadataURL.origin(url) == origin { return url }
+        return LogoFetcher.isAllowedTarget(url) ? url : nil
     }
 
     /// The channel's logo on these surfaces: the playlist's, else the
@@ -147,21 +178,52 @@ final class RadioNowPlayingCenter: ObservableObject {
 
     // MARK: Inputs
 
+    func setListVisible(_ visible: Bool) {
+        guard listVisible != visible else { return }
+        listVisible = visible
+        refreshBrowsing()
+        refreshTicker()
+    }
+
+    private func refreshBrowsing() {
+        guard listVisible, appActive, engine.config != nil else {
+            engine.setBrowsing(false)
+            return
+        }
+        if pathMonitor == nil {
+            let monitor = NWPathMonitor()
+            pathMonitor = monitor
+            monitor.pathUpdateHandler = { @Sendable [weak self] path in
+                let allowed = path.status == .satisfied && !path.isConstrained
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.allowsBrowsing = allowed
+                    self.refreshBrowsing()
+                }
+            }
+            monitor.start(queue: .main)
+        }
+        engine.setBrowsing(allowsBrowsing)
+    }
+
     private func refreshInputs() {
         let store = ChannelStore.shared
         guard let server = store.activeServer, store.channelServerID == server.id else {
             engine.update(config: nil, channels: nil)
+            refreshBrowsing()
+            refreshTicker()
             return
         }
         let settings = RadioMetadataStore.settings(for: server.id)
         let config = RadioMetadataEngineConfig.make(playlistID: server.id.uuidString, settings: settings,
-                                                    token: { RadioMetadataStore.token(for: $0) })
+                                                    token: RadioMetadataStore.token(for:url:))
         // An empty list is a playlist switching or reloading, not one
         // without radio channels: matches stay until channels arrive.
         let all = store.channels
         let channels: [RadioChannelDescriptor]? = (all.isEmpty || store.isLoading) ? nil
             : all.filter(\.isRadio).map(Self.descriptor)
         engine.update(config: config, channels: channels)
+        refreshBrowsing()
         refreshListening()
     }
 
@@ -189,27 +251,40 @@ final class RadioNowPlayingCenter: ObservableObject {
         guard started else { return }
         let ch = Self.listeningChannel(appActive: appActive)
         engine.setListening(ch?.id)
-        if ch != nil, ticker == nil {
+        refreshTicker()
+        recompute()
+    }
+
+    private func refreshTicker() {
+        let needed = engine.config != nil && (engine.listeningKey != nil || (listVisible && appActive))
+        if needed, ticker == nil {
             ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-                MainActor.assumeIsolated { RadioNowPlayingCenter.shared.recompute() }
+                MainActor.assumeIsolated { RadioNowPlayingCenter.shared.refreshDisplays() }
             }
-        } else if ch == nil {
+        } else if !needed {
             ticker?.invalidate()
             ticker = nil
         }
-        recompute()
     }
 
     private func setAppActive(_ active: Bool) {
         guard active != appActive else { return }
         appActive = active
+        // A synchronizable Keychain item may have arrived while away.
+        if active { refreshInputs() }
         engine.setAppActive(active)
+        refreshBrowsing()
         refreshListening()
     }
 
     private func engineChanged() {
         revision &+= 1
+        refreshDisplays()
+    }
+
+    private func refreshDisplays() {
         recompute()
+        if listVisible && appActive { rowUpdates.send() }
     }
 
     /// `t` moves every second; republish only when what is shown changes.

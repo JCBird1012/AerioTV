@@ -1,7 +1,7 @@
 # Radio metadata source (v1)
 
-**Status:** draft, 2026-12-10. Apple implements the first step of section
-5.5 (listening), with every sync path of section 5.2, since 2026-12-14.
+**Status:** draft, 2026-12-10. Apple implements listening, the Live TV
+channel list, and every sync path of section 5.2.
 Android does not implement it yet.
 AerioTV for Apple and AerioTV for Android both implement this contract. This
 file is meant to be identical in both repos at `docs/RadioMetadataSource.md`,
@@ -390,7 +390,7 @@ Error bodies: `{ "error": "<code>", "message": "<text>" }`.
 | 400 | `bad_request` | Logs it and stops asking this source until its settings or channel descriptors change, or the next app session (section 4.1), so a fixed app build recovers without the user doing anything |
 | 401, 403 | `unauthorized` | Stops. Settings shows that the service refused the token. |
 | 413 | `too_many_ids` | Splits the request in half and retries |
-| 429 | `rate_limited` | Waits `Retry-After` seconds, or backs off |
+| 429 | `rate_limited` | Waits `Retry-After` seconds (Apple caps this at one day), or backs off. Another request succeeding does not shorten an explicit wait. |
 | 5xx, timeout, network error | any | Backs off: 15 s, doubling, at most 10 minutes. A success resets it. |
 | Any other status | any | Backs off as for 5xx |
 
@@ -443,6 +443,11 @@ by the playlist's UUID, the same pattern as
 `catchupTimeOffsetMinutes.<playlist UUID>`. Each token in the Keychain as
 `radioMetadataToken_<source id, uppercase>`: a local item, plus a synchronizable copy
 under the same rules as `apiKey_<id>` and `password_<id>` (section 5.2).
+The Keychain item includes the service origin (scheme, host, and effective port).
+A path change keeps the token. Changing the origin requires a token for the
+new origin, even if the source id stays the same. Settings and device setup
+also use only a matching token. Tokens from earlier test builds without an
+origin must be entered again.
 
 A Test action runs `GET /v1` against every source, then a full resolve pass,
 then shows one line per source: "<name> <version>, matched N of M", where M
@@ -459,6 +464,8 @@ becomes the recorded time minus the track's `started_at` minus the recorded
 lag, rounded to the second and clamped to 0 to 300. A late source may not
 list the song yet, so the sheet offers a refresh, no more often than
 `min_poll_seconds`, with a hint such as "Not listed yet? Wait a moment."
+The waiting sheet takes the next available polling slot ahead of an
+automatic poll. Dismissing the sheet releases that slot.
 Waiting does not change the result, because the time was recorded when the
 sheet opened. With a service that only has first-seen times, the result can
 be off by up to its upstream refresh interval.
@@ -525,8 +532,10 @@ round:
 | Listening | The radio channel playing (Radio Mode or the full-screen player), asked of its source only | The largest of `poll_after`, Minimum refresh, and `min_poll_seconds` | The app is active, and in the background while Radio Mode audio plays where the platform allows it |
 | Browsing | Every matched radio channel in the playlist, each asked of its own source | The largest of `poll_after`, Minimum refresh, `min_poll_seconds`, and 60 seconds | The Live TV list or guide is on screen and the app is active |
 
-Browsing arrives with the later step in section 5.5. Until a browsing
-surface shows the data, AerioTV runs the listening interest only.
+Apple runs the browsing interest while the Live TV list is visible,
+including filtered results. The guide grid does not yet request it.
+The playing station is included once when polls coincide, and left out
+of browsing polls when covered by a live stream.
 
 `poll_after`, `min_poll_seconds`, `max_ids`, backoff, and Live updates
 streams are all per source.
@@ -619,13 +628,15 @@ First step (listening):
 | Surface | Change |
 | --------- | -------- |
 | System media controls (Apple: lock screen and Control Center) | Title = track title, artist = track artist, else `subtitle`, album = channel name. Artwork = `artwork_url`, falling back to the channel logo. With `duration`, a progress bar whose elapsed time is `t` minus `started_at` (section 5.4), so it follows the delayed audio. |
-| Radio Mode card and sheet (phones and tablets) | Track line under the channel name |
-| Radio Mode banner (TVs) | Track line under the channel name |
-| Full-screen player, a radio channel playing alone (its audio-only card) | Track line in place of "Audio Only" |
+| Radio Mode card and sheet (phones and tablets) | Track artwork and song information. The sheet shows a larger cover and the album name when available. |
+| Radio Mode banner (TVs) | Track artwork and track line under the channel name |
+| Full-screen player, a radio channel playing alone (its audio-only card) | Track artwork and track line in place of "Audio Only" |
+| Live TV channel list | The current track title and artist (or subtitle) replace the programme text and timeline. The channel keeps its logo and expanded guide schedule. |
 
-Later step (browsing): the "now" line of radio rows in the Live TV list,
-search results, and the current cell of a radio channel in the guide. The
-guide never gets a block per song.
+If track artwork is missing or fails to load, the playback surfaces fall
+back to the station's usual logo. Later step: separate search results and
+the current cell of a radio channel in the guide. The guide never gets a
+block per song.
 
 On these surfaces, in both steps, "the channel logo" of a channel the
 playlist gives no logo is its match's `logo_url` (section 4.2). The

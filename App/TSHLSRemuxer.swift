@@ -6447,17 +6447,21 @@ struct AVPlayerMultiviewTile: View {
                 LinearGradient(colors: [Color(hex: "1C2230"), Color(hex: "07080C")],
                                startPoint: .top, endPoint: .bottom)
                 VStack(spacing: side * 0.14) {
-                    if channelLogoURL != nil {
-                        CachedLogoImage(url: channelLogoURL, width: side, height: side,
-                                        containerRadius: 12)
-                    } else {
-                        ZStack {
-                            Circle()
-                                .fill(Color.accentPrimary.opacity(0.15))
-                                .frame(width: side, height: side)
-                            Image(systemName: "music.note")
-                                .font(.system(size: side * 0.4, weight: .light))
-                                .foregroundStyle(LinearGradient.accentGradient)
+                    RadioNowPlayingReader { meta in
+                        RadioTrackArtwork(url: meta.artworkURL(for: channelID), side: side) {
+                            if let logo = channelLogoURL ?? (meta.engine.listeningKey == channelID ? meta.engine.stationLogo(for: channelID) : nil) {
+                                CachedLogoImage(url: logo, width: side, height: side, containerRadius: 12)
+                                    .id(logo)
+                            } else {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.accentPrimary.opacity(0.15))
+                                        .frame(width: side, height: side)
+                                    Image(systemName: "music.note")
+                                        .font(.system(size: side * 0.4, weight: .light))
+                                        .foregroundStyle(LinearGradient.accentGradient)
+                                }
+                            }
                         }
                     }
                     if rect.height >= 160 {

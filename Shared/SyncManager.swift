@@ -684,6 +684,7 @@ final class SyncManager: ObservableObject {
         for sid in RadioMetadataStore.allSourceIDs(playlistIDs: localServers.map(\.id)) {
             if KeychainHelper.delete(RadioMetadataStore.tokenKey(sid), synchronizable: true) { keychainCleared += 1 }
         }
+        NotificationCenter.default.post(name: .radioMetadataSettingsDidChange, object: nil)
 
         // The launch copy into iCloud Keychain stays done, so a relaunch
         // never re-uploads the sign-ins just cleared; one goes back only
@@ -810,6 +811,7 @@ final class SyncManager: ObservableObject {
             for sid in RadioMetadataStore.allSourceIDs(playlistIDs: localServers.map(\.id)) {
                 if KeychainHelper.delete(RadioMetadataStore.tokenKey(sid), synchronizable: true) { keychainCleared += 1 }
             }
+            NotificationCenter.default.post(name: .radioMetadataSettingsDidChange, object: nil)
             // The launch copy into iCloud Keychain stays done (matches
             // clearAllICloudData): a relaunch never re-uploads these.
             UserDefaults.standard.set(CredentialLaunchCopyRule.flagAfterClear, forKey: CredentialLaunchCopyRule.flagKey)

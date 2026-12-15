@@ -128,6 +128,41 @@ final class Router: RadioMetadataTransport, @unchecked Sendable {
     }
 }
 
+/// Hold one answer, even if the caller cancels it, so a test can force the
+/// completion order of a configuration change or an overlapping request.
+actor PausedTransport: RadioMetadataTransport {
+    let router: Router
+    let path: String
+    private var arrived: CheckedContinuation<Void, Never>?
+    private var response: CheckedContinuation<Void, Never>?
+    private var paused = false
+    private(set) var wasCancelled = false
+
+    init(_ router: Router, path: String) { self.router = router; self.path = path }
+
+    func waitForRequest() async {
+        if !paused { await withCheckedContinuation { arrived = $0 } }
+    }
+
+    func release() { response?.resume(); response = nil }
+
+    func send(_ request: URLRequest) async throws -> RadioMetadataHTTPResponse {
+        let answer = try await router.send(request)
+        if !paused, request.url?.path == path {
+            paused = true
+            arrived?.resume()
+            arrived = nil
+            await withCheckedContinuation { response = $0 }
+            wasCancelled = Task.isCancelled
+        }
+        return answer
+    }
+
+    func openStream(_ request: URLRequest) async throws -> RadioMetadataStreamResponse {
+        try await router.openStream(request)
+    }
+}
+
 @MainActor final class MemCache: RadioMetadataCacheStore {
     var store: [String: RadioMetadataResolveCache] = [:]
     func load(playlistID: String) -> RadioMetadataResolveCache? { store[playlistID] }
@@ -310,10 +345,27 @@ do {
     check(RadioMetadataURL.validate("192.168.1.10:8080") == .failure(.notHTTP), "missing scheme refused")
     check(RadioMetadataURL.validate("") == .failure(.empty), "empty")
     eq(RadioMetadataURL.endpoint(URL(string: "https://h/p")!, "/v1/resolve").absoluteString, "https://h/p/v1/resolve", "endpoint under a prefix")
+    eq(RadioMetadataURL.endpoint(URL(string: "https://h/p?x=1#top")!, "/v1").absoluteString, "https://h/p/v1?x=1#top", "append paths before the query and fragment")
     check(RadioMetadataURL.isPlainHTTPOnHSTSDomain(URL(string: "http://radio.home.app")!), ".app over http")
     check(!RadioMetadataURL.isPlainHTTPOnHSTSDomain(URL(string: "https://radio.home.app")!), "https is fine")
     check(!RadioMetadataURL.isPlainHTTPOnHSTSDomain(URL(string: "http://192.168.1.10:8080")!), "IP is fine")
     check(!RadioMetadataURL.isPlainHTTPOnHSTSDomain(URL(string: "http://nas.local")!), ".local is fine")
+}
+
+// A settings update can change the URL without changing the source id.
+do {
+    let saved = RadioMetadataToken.storedValue("sample", for: URL(string: "https://A.test/prefix")!)
+    func configuredToken(_ url: String) -> String? {
+        let settings = RadioMetadataSettings(sources: [.init(id: "same", url: url)])
+        return RadioMetadataEngineConfig.make(playlistID: "P", settings: settings) { _, destination in
+            RadioMetadataToken.read(saved, for: destination)
+        }.sources.first?.token
+    }
+    eq(configuredToken("https://a.test:443/moved"), "sample", "same origin with an explicit default port")
+    eq(configuredToken("https://b.test"), nil, "a synced host change cannot redirect a token")
+    eq(configuredToken("https://a.test:8443"), nil, "other service on the same host")
+    eq(configuredToken("http://a.test:443"), nil, "no downgrade on the original port")
+    eq(RadioMetadataToken.read("unbound", for: URL(string: "https://a.test")!), nil, "no origin proof")
 }
 
 // MARK: - Rules
@@ -337,11 +389,15 @@ do {
     eq(RadioMetadataRules.delayByEar(openedAt: t0, startedAt: t0 - 47.6, lag: 2), 46, "Delay by ear rounds")
     eq(RadioMetadataRules.delayByEar(openedAt: t0, startedAt: t0 + 5, lag: 0), 0, "clamped at 0")
     eq(RadioMetadataRules.delayByEar(openedAt: t0, startedAt: t0 - 900, lag: 0), 300, "clamped at 300")
+    eq(RadioMetadataFailure.from(status: 429, headers: ["retry-after": "20000000000"], body: Data()),
+       .status(429, code: nil, retryAfter: 86_400), "a nonsense Retry-After is capped at a day")
+    eq(RadioMetadataFailure.from(status: 429, headers: ["retry-after": "120"], body: Data()),
+       .status(429, code: nil, retryAfter: 120), "a normal one is kept")
 }
 
 // MARK: - Engine
 
-@MainActor func makeEngine(_ router: Router, _ clock: FakeClock, cache: MemCache? = nil, logs: Bool = false) -> RadioMetadataEngine {
+@MainActor func makeEngine(_ router: RadioMetadataTransport, _ clock: FakeClock, cache: MemCache? = nil, logs: Bool = false) -> RadioMetadataEngine {
     let e = RadioMetadataEngine(transport: router, userAgent: "AerioTV/test (macOS)", cacheStore: cache, clock: { clock.now })
     if logs { e.log = { print("  log: \($0)") } }
     return e
@@ -430,6 +486,57 @@ do {
         eq(a.requests.last?.auth, "Bearer new", "token sent as Bearer")
     }
 
+    // Removing a source during hello or a resolve must cancel the HTTP
+    // request and prevent every later batch, even with another source left.
+    for path in ["/v1", "/v1/resolve"] {
+        let a = FakeService(), b = FakeService(), router = Router()
+        a.infoBody = #"{"max_ids":2}"#
+        b.stations = ["One": "new"]
+        router.services = ["a.test": a, "b.test": b]
+        let gate = PausedTransport(router, path: path)
+        let e = makeEngine(gate, FakeClock(t0))
+        let channels = [ch("1", "One"), ch("2", "Two"), ch("3", "Three"), ch("4", "Four"), ch("5", "Five")]
+        let second = src("b", "b.test")
+        e.update(config: cfg([src("a", "a.test", token: "old"), second]), channels: channels)
+        await gate.waitForRequest()
+        let sent = a.requests.count
+        e.update(config: cfg([second]), channels: channels)
+        await gate.release()
+        await e.settle()
+        check(await gate.wasCancelled, "cancel the removed source's in-flight \(path)")
+        eq(a.requests.count, sent, "no more requests to the removed source after \(path)")
+        eq(e.assignments["1"]?.source, "b", "the remaining source resolves normally")
+    }
+
+    // A cached resolve failure is due on launch, before channels are loaded.
+    do {
+        let clock = FakeClock(t0), a = FakeService(), router = Router(), cache = MemCache()
+        router.services = ["a.test": a]
+        a.stations = ["One": "one"]
+        a.sticky["/v1/resolve"] = (503, "", [:])
+        let config = cfg([src("a", "a.test")]), channels = [ch("1", "One")]
+        let first = makeEngine(router, clock, cache: cache)
+        first.update(config: config, channels: channels)
+        await first.settle()
+        a.sticky = [:]
+        clock.advance(600)
+        let e = makeEngine(router, clock, cache: cache)
+        e.update(config: config, channels: nil)
+        await e.settle()
+        e.update(config: config, channels: channels)
+        await e.settle()
+        eq(e.assignments["1"]?.match.id, "one", "recovered source matches as soon as the same channels load")
+
+        // A null arriving during another reload must not lose its pass either.
+        e.update(config: config, channels: nil)
+        e.setListening("1")
+        await e.settle()
+        a.stations["One"] = "replacement"
+        e.update(config: config, channels: channels)
+        await e.settle()
+        eq(e.assignments["1"]?.match.id, "replacement", "deferred null pass resolves the new station")
+    }
+
     // 413 splits a resolve.
     do {
         let clock = FakeClock(t0)
@@ -442,6 +549,100 @@ do {
         e.update(config: cfg([src("a", "a.test")]), channels: [ch("1", "A"), ch("2", "B"), ch("3", "C")])
         await e.settle()
         eq(e.assignments.count, 3, "split until each batch fits")
+    }
+
+    // Live TV list: one batch per source, even before selecting a station.
+    do {
+        let clock = FakeClock(t0), a = FakeService(), b = FakeService(), router = Router()
+        router.services = ["a.test": a, "b.test": b]
+        a.infoBody = #"{"max_ids":2}"#
+        a.stations = ["One": "one", "One HD": "one", "Two": "two", "Three": "three"]
+        for id in ["one", "two", "three"] {
+            a.entries[id] = entry("r", [track(id, t0 - 90, artist: "Artist")])
+            a.revs[id] = "r"
+        }
+        b.stations = ["Four": "four"]
+        b.entries["four"] = entry(nil, [track("Other", t0 - 10)])
+        b.pollAfter = "180"
+        let e = makeEngine(router, clock)
+        e.setBrowsing(true)
+        e.update(config: cfg([src("a", "a.test"), src("b", "b.test")]),
+                 channels: [ch("1", "One"), ch("1h", "One HD"), ch("2", "Two"), ch("3", "Three"), ch("4", "Four"), ch("5", "Unknown")])
+        await e.settle()
+        let polls = a.requests.filter { $0.path == "/v1/nowplaying" }
+        eq(polls.count, 2, "max_ids splits a large station list")
+        eq(polls.flatMap { $0.body["ids"] as? [String] ?? [] }.sorted(), ["one", "three", "two"], "HD duplicate only asked once")
+        eq(b.requests.last?.body["ids"] as? [String], ["four"], "only the other service's own station")
+        eq(e.nowPlaying(for: "1h")?.trackLine, "one · Artist", "station metadata for an unplayed channel")
+        eq(e.nowPlaying(for: "4")?.track.title, "Other", "the second source has its own results")
+        eq(e.nowPlaying(for: "5"), nil, "unmatched channel falls back to the guide")
+        clock.advance(30); e.setBrowsing(false); e.setBrowsing(true); await e.settle()
+        eq(a.count("/v1/nowplaying"), 2, "leaving and reopening does not bypass the interval")
+        clock.advance(30); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), 4, "list refreshes at 60 seconds")
+        eq(b.count("/v1/nowplaying"), 1, "the second service's poll_after wins")
+        for r in a.requests.filter({ $0.path == "/v1/nowplaying" }).suffix(2) {
+            let ids = r.body["ids"] as? [String] ?? []
+            eq(r.body["known"] as? [String: String], Dictionary(uniqueKeysWithValues: ids.map { ($0, "r") }), "known scoped to batch")
+        }
+        e.setAppActive(false); clock.advance(180); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), 4, "no background browsing")
+        e.setBrowsing(false); e.setAppActive(true); await e.settle()
+        eq(b.count("/v1/nowplaying"), 1, "hidden list does not poll")
+    }
+
+    // Playback and the list share a round and the largest history window.
+    do {
+        let clock = FakeClock(t0), a = FakeService(), router = Router()
+        router.services = ["a.test": a]
+        a.stations = ["One": "one", "Two": "two"]
+        for id in ["one", "two"] {
+            a.entries[id] = entry("r", [track("Current", t0 - 20), track("Earlier", t0 - 90, t0 - 20)])
+        }
+        let e = makeEngine(router, clock)
+        e.lagProvider = { 40 }
+        e.setBrowsing(true)
+        e.setListening("1")
+        e.update(config: cfg([src("a", "a.test", delay: 10)]), channels: [ch("1", "One"), ch("2", "Two")])
+        await e.settle()
+        eq(a.count("/v1/nowplaying"), 1, "combined initial poll")
+        eq(a.requests.last?.body["ids"] as? [String], ["one", "two"], "listening station first, exactly once")
+        eq(a.requests.last?.body["history_seconds"] as? Int, 170, "lag included in the common window")
+        eq(e.nowPlaying(for: "1")?.track.title, "Earlier", "the playing row follows audio lag")
+        eq(e.nowPlaying(for: "2")?.track.title, "Current", "other rows follow the station, not the player")
+        clock.advance(30); e.tick(); await e.settle()
+        eq(a.requests.last?.body["ids"] as? [String], ["one"], "listening keeps its faster interval")
+        clock.advance(30); e.tick(); await e.settle()
+        eq(a.requests.last?.body["ids"] as? [String], ["one", "two"], "rounds due together are merged")
+        e.setAppActive(false); clock.advance(60); e.tick(); await e.settle()
+        eq(a.requests.last?.body["ids"] as? [String], ["one"], "background audio alone keeps polling")
+    }
+
+    // Streaming covers only the selected station. Low Power doubles the list floor.
+    do {
+        let clock = FakeClock(t0), a = FakeService(), router = Router(), feed = LineFeed()
+        router.services = ["a.test": a]
+        a.streams = [{ _ in feed.response }]
+        a.stations = ["One": "one", "Two": "two"]
+        a.entries["two"] = entry("r", [track("Other", t0 - 10)])
+        let e = makeEngine(router, clock)
+        e.setBrowsing(true); e.setListening("1")
+        e.update(config: cfg([src("a", "a.test")], live: true), channels: [ch("1", "One"), ch("2", "Two")])
+        await e.settle(); await spin()
+        feed.send("event: nowplaying", "data: {\"channels\":{\"one\":\(entry("r", [track("Live", t0 - 10)]))}}")
+        await spin()
+        clock.advance(10); e.tick(); await e.settle()
+        eq(a.requests.last?.body["ids"] as? [String], ["two"], "do not poll the streamed station")
+        eq(e.nowPlaying(for: "1")?.track.title, "Live", "browsing does not replace the live stream")
+        eq(e.nowPlaying(for: "2")?.track.title, "Other", "browsing works alongside live updates")
+        e.setListening(nil); e.setLowPower(true)
+        a.entries["one"] = entry("r", [track("Live", t0 - 10)])
+        clock.advance(120); e.tick(); await e.settle()
+        let count = a.count("/v1/nowplaying")
+        clock.advance(60); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), count, "no list poll at 60s under battery saver")
+        clock.advance(60); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), count + 1, "battery saver list poll after 120s")
     }
 
     // Listening: poll, known and rev, picking at t, staleness.
@@ -611,6 +812,33 @@ do {
         clock.advance(31); e.tick(); await e.settle()
         eq(e.report(sourceKey: "a")?.stopped, .refused, "401: refused token")
         eq(e.report(sourceKey: "a")?.lastFailure?.verdict, .refused, "Settings verdict")
+    }
+
+    // A late resolve success must not clear a newer explicit Retry-After.
+    do {
+        let clock = FakeClock(t0), a = FakeService(), router = Router(), cache = MemCache()
+        router.services = ["a.test": a]
+        a.stations = ["One": "one"]
+        a.entries["one"] = entry("r", [track("A", t0 - 10)])
+        let config = cfg([src("a", "a.test")])
+        let first = makeEngine(router, clock, cache: cache)
+        first.update(config: config, channels: [ch("1", "One")])
+        await first.settle()
+        let gate = PausedTransport(router, path: "/v1/resolve")
+        let e = makeEngine(gate, clock, cache: cache)
+        e.update(config: config, channels: [ch("1", "One"), ch("2", "Two")])
+        await gate.waitForRequest()
+        a.queued["/v1/nowplaying"] = [(429, "", ["retry-after": "120"])]
+        e.setListening("1")
+        await spin()
+        eq(e.historyRefreshAvailableAt(for: "1"), t0 + 120, "the poll set a deadline during resolve")
+        await gate.release()
+        await e.settle()
+        clock.advance(11); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), 1, "the concurrent resolve did not lift the rate limit")
+        eq(await e.history(for: "1"), .failure(.waiting(until: t0 + 120)), "history still honours the deadline")
+        clock.advance(109); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), 2, "polling resumes at the deadline")
     }
 
     // A source that fails GET /v1 backs off and says hello again first.
@@ -802,6 +1030,33 @@ do {
         eq((try? ok.get())?.map(\.title), ["A"], "after it, the list")
     }
 
+    // At equal intervals a fast listening poll used to win the slot forever.
+    do {
+        let clock = FakeClock(t0), a = FakeService(), router = Router()
+        router.services = ["a.test": a]
+        a.infoBody = #"{"min_poll_seconds":30,"max_history_seconds":900}"#
+        a.stations = ["One": "one"]
+        a.entries["one"] = entry("r", [track("A", t0 - 10)])
+        let e = makeEngine(router, clock)
+        e.update(config: cfg([src("a", "a.test")]), channels: [ch("1", "One")])
+        e.setListening("1")
+        await e.settle()
+        var waits = 0
+        let h = await e.historyWhenReady(for: "1") { until in
+            waits += 1
+            if waits > 1 { throw CancellationError() }
+            clock.advance(until.timeIntervalSince(clock.now))
+            e.tick(); await e.settle()
+            clock.advance(0.1)
+        }
+        eq((try? h.get())?.first?.title, "A", "sheet receives the first available slot")
+        eq(a.requests.last?.body["history_seconds"] as? Int, 900, "full history, not a listening poll")
+        eq(a.count("/v1/nowplaying"), 2, "one request at the shared deadline")
+        _ = await e.historyWhenReady(for: "1") { _ in throw CancellationError() }
+        clock.advance(30); e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), 3, "dismissal releases the next slot to normal polling")
+    }
+
     // What the lock screen follows: every shown field, never t.
     do {
         let base = RadioNowPlaying(channelKey: "1", track: RadioTrack(title: "A", startedAt: t0), onAirTime: t0, stationLogoURL: nil)
@@ -811,6 +1066,9 @@ do {
         var art = base
         art.track.artworkURL = URL(string: "https://a/1.jpg")
         check(art.displayKey != base.displayKey, "artwork corrected")
+        var album = base
+        album.track.album = "Album"
+        check(album.displayKey != base.displayKey, "album corrected in the radio sheet")
         var dur = base
         dur.track.duration = 200
         check(dur.displayKey != base.displayKey, "duration corrected")
@@ -837,6 +1095,108 @@ do {
         e.update(config: cfg([]), channels: [ch("1", "Hits 1")])
         check(cache.store["P1"] == nil, "removed when off")
         check(e.assignments.isEmpty, "no matches")
+    }
+
+    // min_poll_seconds is a floor for every poll: a channel switch back and
+    // forth, or the Delay sheet's request, never brings the next one sooner.
+    do {
+        let clock = FakeClock(t0)
+        let a = FakeService()
+        a.stations = ["One": "s:1", "Two": "s:2"]
+        a.entries["s:1"] = entry("r1", [track("A", t0 - 20)])
+        a.entries["s:2"] = entry("r2", [track("B", t0 - 20)])
+        let router = Router()
+        router.services = ["a.test": a]
+        let e = makeEngine(router, clock)
+        e.update(config: cfg([src("a", "a.test")]), channels: [ch("1", "One"), ch("2", "Two")])
+        e.setListening("1")
+        await e.settle()
+        clock.advance(10)
+        e.setListening("2")
+        await e.settle()
+        eq(a.count("/v1/nowplaying"), 2, "a new station after min_poll_seconds")
+        clock.advance(1)
+        e.setListening("1")
+        await e.settle()
+        eq(a.count("/v1/nowplaying"), 2, "switching back 1 s later waits")
+        clock.advance(9)
+        e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), 3, "then asks")
+        // A poll at t0 + 20 is next due at t0 + 50; the sheet asks at t0 + 48.
+        clock.advance(28)
+        _ = await e.history(for: "1")
+        let n = a.count("/v1/nowplaying")
+        clock.advance(2)
+        e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), n, "the poll due 2 s after the sheet's request waits")
+        clock.advance(8)
+        e.tick(); await e.settle()
+        eq(a.count("/v1/nowplaying"), n + 1, "until min_poll_seconds after it")
+    }
+
+    // A 400 on resolve: a settings change asks again and matches.
+    do {
+        let clock = FakeClock(t0)
+        let a = FakeService()
+        a.stations = ["One": "s:1"]
+        a.sticky["/v1/resolve"] = (400, #"{"error":"bad_request"}"#, [:])
+        let router = Router()
+        router.services = ["a.test": a]
+        let e = makeEngine(router, clock)
+        e.update(config: cfg([src("a", "a.test")]), channels: [ch("1", "One")])
+        await e.settle()
+        eq(e.report(sourceKey: "a")?.stopped, .badRequest, "400 stops")
+        a.sticky = [:]
+        e.update(config: cfg([src("a", "a.test", delay: 5)]), channels: [ch("1", "One")])
+        await e.settle(); await e.settle()
+        eq(e.assignments["1"]?.source, "a", "a Delay change resolves again")
+    }
+
+    // A Retry-After of centuries waits a day at most.
+    do {
+        let clock = FakeClock(t0)
+        let a = FakeService()
+        a.stations = ["One": "s:1"]
+        a.entries["s:1"] = entry("r1", [track("A", t0 - 20)])
+        let router = Router()
+        router.services = ["a.test": a]
+        let e = makeEngine(router, clock)
+        e.update(config: cfg([src("a", "a.test")]), channels: [ch("1", "One")])
+        e.setListening("1")
+        await e.settle()
+        a.queued["/v1/nowplaying"] = [(429, "", ["retry-after": "20000000000"])]
+        clock.advance(31); e.tick(); await e.settle()
+        let h = await e.history(for: "1")
+        eq(h, .failure(.waiting(until: clock.now.addingTimeInterval(86_400))), "the Delay sheet waits a day, not centuries")
+    }
+
+    // After three failed connects the engine polls, and its own wake-ups
+    // wait for the next deadline instead of a reconnect time already past.
+    do {
+        let clock = FakeClock(t0)
+        let a = FakeService()
+        a.stations = ["One": "s:1"]
+        a.entries["s:1"] = entry("r1", [track("A", t0 - 20)])
+        let router = Router()
+        router.services = ["a.test": a]
+        let e = makeEngine(router, clock)
+        nonisolated(unsafe) var ticks = 0
+        e.lagProvider = { ticks += 1; return 0 }
+        e.update(config: cfg([src("a", "a.test")], live: true), channels: [ch("1", "One")])
+        e.setListening("1")
+        await e.settle(); await spin()
+        for wait in [16.0, 31, 61] {
+            clock.advance(wait)
+            e.tick(); await spin()
+        }
+        await e.settle()
+        eq(e.nowPlaying(for: "1")?.track.title, "A", "polling after three failed connects")
+        e.drivesItself = true
+        e.tick()
+        ticks = 0
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        e.drivesItself = false
+        check(ticks <= 1, "no wake-ups every 50 ms (\(ticks) in 0.3 s)")
     }
 }
 

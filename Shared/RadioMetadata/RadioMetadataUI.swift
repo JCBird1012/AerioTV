@@ -15,6 +15,57 @@ struct RadioNowPlayingReader<Content: View>: View {
     var body: some View { content(center) }
 }
 
+/// Keep the station image while a cover loads or if its URL fails. A
+/// different song never inherits the previous image's loading state.
+struct RadioTrackArtwork<Fallback: View>: View {
+    let url: URL?
+    let side: CGFloat
+    @ViewBuilder let fallback: () -> Fallback
+
+    var body: some View {
+        if let url, let target = DispatcharrRequestGate.unlessHeld(url) {
+            AsyncImage(url: target) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                        .frame(width: side, height: side)
+                        .clipShape(RoundedRectangle(cornerRadius: min(12, side * 0.16), style: .continuous))
+                        .accessibilityHidden(true)
+                } else {
+                    fallback()
+                }
+            }
+            .id(target)
+            .frame(width: side, height: side)
+        } else {
+            fallback()
+        }
+    }
+}
+
+/// List rows read the shared batch results without observing every update
+/// to the player or invalidating the entire channel list.
+struct RadioListRowReader<Content: View>: View {
+    let channelID: String
+    @ViewBuilder let content: (RadioTrack?, URL?) -> Content
+    @State private var track: RadioTrack?
+    @State private var stationLogo: URL?
+
+    private func refresh() {
+        let engine = RadioNowPlayingCenter.shared.engine
+        let next = engine.nowPlaying(for: channelID)?.track
+        let logo = engine.stationLogo(for: channelID)
+        if track != next { track = next }
+        if stationLogo != logo { stationLogo = logo }
+    }
+
+    var body: some View {
+        content(track, stationLogo)
+            .onAppear { refresh() }
+            .onChange(of: channelID) { _, _ in refresh() }
+            .onReceive(RadioNowPlayingCenter.shared.rowUpdates) { refresh() }
+    }
+}
+
 enum RadioMetadataCopy {
     static let pageTitle = "Radio Metadata"
     static let rowSubtitleOff = "Off"
@@ -29,7 +80,7 @@ enum RadioMetadataCopy {
     static let serviceURLHelper = "No user name or password in the URL: it syncs to your other devices. Put a credential in the token."
     static let token = "Token"
     static let tokenPlaceholder = "Optional"
-    static let tokenHelper = "Sent as a bearer token. Needed only when the service asks for one."
+    static let tokenHelper = "Sent as a bearer token. Enter it again if the service's host, port, or HTTP/HTTPS scheme changes."
     static let delay = "Delay"
     static func delayValue(_ s: Int) -> String { s == 0 ? "None" : "\(s) s" }
     static let delayHelper = "How far behind live the stream plays, so the song shown matches what you hear. Set it by ear with Which Song Just Started? while a matched channel plays in Radio Mode."

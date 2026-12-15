@@ -10733,15 +10733,17 @@ struct RadioModeBannerSlot: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.black.opacity(0.25))
-                if let url = radioMeta.logo(for: ch) {
-                    AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { $0.resizable().scaledToFit() } placeholder: {
+                RadioTrackArtwork(url: radioMeta.artworkURL(for: ch.id), side: 44) {
+                    if let url = radioMeta.logo(for: ch) {
+                        AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { $0.resizable().scaledToFit() } placeholder: {
+                            Image(systemName: RadioModeSession.menuSymbol)
+                                .foregroundColor(.accentPrimary)
+                        }
+                        .frame(width: 36, height: 36)
+                    } else {
                         Image(systemName: RadioModeSession.menuSymbol)
                             .foregroundColor(.accentPrimary)
                     }
-                    .frame(width: 36, height: 36)
-                } else {
-                    Image(systemName: RadioModeSession.menuSymbol)
-                        .foregroundColor(.accentPrimary)
                 }
             }
             .frame(width: 44, height: 44)

@@ -283,7 +283,9 @@ Notes:
   sent only when `sources` is not empty; absent leaves the receiver's
   sources untouched. Each source entry adds `token` only when that source
   has one; the token travels only inside the sealed payload. Source ids
-  compare without case. Fix Login payloads leave it out. Apple sends and
+  compare without case. Apple keeps the first usable source and its token
+  for each id. If none are usable, it ignores the entire `radioMetadata`
+  object, preserving existing sources. Fix Login payloads leave it out. Apple sends and
   applies it since 2026-12-14; Android does not yet, and ignores it like
   any unknown key.
 - Profiles: `credential` is absent on the default profile and carries

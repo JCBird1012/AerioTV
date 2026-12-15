@@ -861,10 +861,12 @@ final class DispatcharrSyncManager: ObservableObject {
 
     /// Rule 1 for a playlist's radio metadata sources (schema 4.11b): the
     /// Dispatcharr Sync copy wins over the iCloud record's once the base
-    /// user's first pull for that playlist has run on this device.
+    /// user's first pull for that playlist has run on this device, whether
+    /// or not the playlist is active. The sources are stored per playlist,
+    /// so an inactive playlist taking an older iCloud copy would keep it:
+    /// its next pull finds the server copy already consumed.
     func ownsRadioMetadata(playlistID: UUID) -> Bool {
-        guard isEnabled, SyncCategory.servers.isEnabled,
-              DsyncLocal.activeDispatcharrPlaylist()?.id == playlistID else { return false }
+        guard isEnabled, SyncCategory.servers.isEnabled else { return false }
         return state.bool("fpdone|\(playlistID.uuidString)|\(Self.profileKey(""))")
     }
 
@@ -1707,7 +1709,17 @@ final class DispatcharrSyncManager: ObservableObject {
                 stampLast(s)
                 s.resend.remove(key)
                 if force { clearForced(s, key) }
-                markSent(s, key)
+                if key == .radioMetadata, let id = UUID(uuidString: s.playlistId), RadioMetadataStore.isPending(id),
+                   DsyncPayloads.decodeRadioMetadata(data) != DsyncLocal.radioMetadataValue(RadioMetadataStore.settings(for: id)) {
+                    // A newer edit (including turning sources off) arrived
+                    // during the PUT. Keep it pending across session changes.
+                    if session === s {
+                        setDirty(s, key, true)
+                        schedule(s, key, DsyncPushRules.debounceMs(key))
+                    }
+                } else {
+                    markSent(s, key)
+                }
                 clearAwaiting(s, key)
                 if DsyncRosterPause.clearsRosterPending(afterPutOf: key, paused: rosterPaused) { profilesAcked(s, data) }
                 s.retries.removeValue(forKey: key)

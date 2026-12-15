@@ -6,8 +6,8 @@
 //  the resolve pass (section 4.2), asks for now playing for the station
 //  being listened to by polling (4.3) or an event stream (4.4), applies the
 //  error rules (4.5) and the scheduling rules (5.3), and picks what to
-//  show (5.4). The browsing interest (5.3) arrives with the later step of
-//  section 5.5; until then only the listening channel is asked for.
+//  show (5.4). Browsing the channel list shares polling with listening;
+//  the rows themselves only read the in-memory results.
 //
 //  Foundation only, with the transport, clock, and cache store injected,
 //  so Scripts/radio-metadata-tests drives it with canned answers. Logs
@@ -41,12 +41,12 @@ struct RadioMetadataEngineConfig: Equatable, Sendable {
     var minRefreshSeconds: Int
     var liveUpdates: Bool
 
-    /// Sources whose URL is usable, in order; tokens from `token(sourceID)`.
+    /// Resolve the token for the exact URL that will receive it.
     static func make(playlistID: String, settings: RadioMetadataSettings,
-                     token: (String) -> String?) -> RadioMetadataEngineConfig {
+                     token: (String, URL) -> String?) -> RadioMetadataEngineConfig {
         let sources = settings.sources.compactMap { s -> RadioMetadataEngineSource? in
             guard case .success(let url) = RadioMetadataURL.validate(s.url) else { return nil }
-            return RadioMetadataEngineSource(key: s.key, url: url, token: token(s.id), delaySeconds: s.delaySeconds)
+            return RadioMetadataEngineSource(key: s.key, url: url, token: token(s.id, url), delaySeconds: s.delaySeconds)
         }
         return RadioMetadataEngineConfig(playlistID: playlistID, sources: sources,
                                          minRefreshSeconds: settings.minRefreshSeconds, liveUpdates: settings.liveUpdates)
@@ -80,7 +80,7 @@ struct RadioNowPlaying: Equatable, Sendable {
     /// corrected field on it (artist, subtitle, artwork, duration, start),
     /// or the station logo. Not `t`, which moves every second.
     var displayKey: String {
-        [channelKey, track.title, secondLine ?? "", track.artworkURL?.absoluteString ?? "",
+        [channelKey, track.title, secondLine ?? "", track.album ?? "", track.artworkURL?.absoluteString ?? "",
          stationLogoURL?.absoluteString ?? "", track.duration.map { String($0) } ?? "",
          String(track.startedAt.timeIntervalSince1970)].joined(separator: "\u{1}")
     }
@@ -196,11 +196,18 @@ final class RadioMetadataEngine {
         /// From `GET /v1` this session (section 4.1).
         var info: RadioMetadataServiceInfo?
         var helloTask: Task<RadioMetadataFailure?, Never>?
+        var requests: [UUID: Task<RadioMetadataHTTPResponse, Error>] = [:]
         var stopped: RadioMetadataSourceReport.Stop?
         var failures = 0
         var lastFailure: RadioMetadataFailure?
-        /// Section 4.5 backoff: nothing goes to the source before this.
-        var blockedUntil: Date?
+        /// A success resets exponential backoff, but cannot shorten an
+        /// explicit Retry-After received by a concurrent request.
+        var backoffUntil: Date?
+        var retryAfterUntil: Date?
+        var blockedUntil: Date? {
+            guard let retryAfterUntil else { return backoffUntil }
+            return max(retryAfterUntil, backoffUntil ?? .distantPast)
+        }
         var resolveRetryAt: Date?
         var failedLastPass = false
         /// The catalog AerioTV resolved against.
@@ -208,8 +215,12 @@ final class RadioMetadataEngine {
         var lastGood: [String: RadioMetadataResolveCache.CachedMatch] = [:]
         /// A poll, hello, or resolve retry in flight.
         var busy = false
+        var historyWaiters = 0
         var nextPollAt: Date?
         var lastPollAt: Date?
+        var browseIDs: Set<String> = []
+        var nextBrowseAt: Date?
+        var browseInterval: TimeInterval?
         /// The current poll interval (section 5.3).
         var interval: TimeInterval?
         var stream: StreamState?
@@ -247,12 +258,24 @@ final class RadioMetadataEngine {
     private(set) var config: RadioMetadataEngineConfig?
     private(set) var channels: [RadioChannelDescriptor]?
     private(set) var listeningKey: String?
+    private(set) var browsing = false
     private(set) var appActive = true
     private(set) var lowPower = false
 
     // State
     private var sources: [String: SourceState] = [:]
-    private(set) var assignments: [String: Assignment] = [:]
+    private(set) var assignments: [String: Assignment] = [:] {
+        didSet {
+            // Build once per resolve, not on every tick or row appearance.
+            var ids: [String: Set<String>] = [:]
+            for a in assignments.values { ids[a.source, default: []].insert(a.match.id) }
+            for s in sources.values {
+                let updated = ids[s.key] ?? []
+                if !updated.isSubset(of: s.browseIDs) { s.nextBrowseAt = nil }
+                s.browseIDs = updated
+            }
+        }
+    }
     private(set) var held: [StationKey: Held] = [:]
     /// Stations answered `null`: not asked for again until the next pass.
     private var gone: Set<StationKey> = []
@@ -317,7 +340,7 @@ final class RadioMetadataEngine {
                     changed = true
                 } else if s.config != sc {
                     s.config = sc
-                    if s.stopped == .badRequest { s.stopped = nil }
+                    liftBadRequest(s)
                 }
             } else {
                 sources[sc.key] = SourceState(config: sc)
@@ -326,7 +349,7 @@ final class RadioMetadataEngine {
         }
         if old.minRefreshSeconds != effective.minRefreshSeconds || old.liveUpdates != effective.liveUpdates {
             for s in sources.values {
-                if s.stopped == .badRequest { s.stopped = nil }
+                liftBadRequest(s)
                 s.pollOnly = false
                 s.failedConnects = 0
                 closeStream(s)
@@ -335,7 +358,13 @@ final class RadioMetadataEngine {
         config = effective
         let channelsChanged = setChannels(newChannels)
         if channelsChanged {
-            for s in sources.values where s.stopped == .badRequest { s.stopped = nil }
+            for s in sources.values { liftBadRequest(s) }
+        }
+        // A pass may already have accumulated matches for a removed source
+        // before suspending on another one. Never publish that partial pass.
+        if let passTask, changed || channelsChanged || old.sources.map(\.key) != effective.sources.map(\.key) {
+            passTask.cancel()
+            passDue = "resolve inputs changed"
         }
         if changed || channelsChanged { onChange?() }
         tick()
@@ -349,6 +378,12 @@ final class RadioMetadataEngine {
             s.nextPollAt = nil
         }
         onChange?()
+        tick()
+    }
+
+    func setBrowsing(_ on: Bool) {
+        guard on != browsing else { return }
+        browsing = on
         tick()
     }
 
@@ -374,8 +409,11 @@ final class RadioMetadataEngine {
         let t = RadioMetadataRules.onAirTime(now: now, delay: s.config.delaySeconds, lag: lag)
         if now.timeIntervalSince(t) > TimeInterval(s.maxHistory) { return nil }
         guard let h = held[StationKey(source: s.key, id: a.match.id)] else { return nil }
-        let interval: TimeInterval? = h.streamed ? nil : (s.interval ?? minimumGap(s))
-        if RadioMetadataRules.isStale(lastSuccess: h.success, now: now, pollInterval: interval) { return nil }
+        let listening = listeningKey.flatMap { assignments[$0] }
+        let isListening = listening?.source == a.source && listening?.match.id == a.match.id
+        let interval = isListening ? s.interval : s.browseInterval
+        let pollInterval: TimeInterval? = h.streamed ? nil : (interval ?? minimumGap(s))
+        if RadioMetadataRules.isStale(lastSuccess: h.success, now: now, pollInterval: pollInterval) { return nil }
         guard let track = RadioMetadataRules.pick(h.tracks, at: t) else { return nil }
         return RadioNowPlaying(channelKey: channelKey, track: track, onAirTime: t, stationLogoURL: a.match.logoURL)
     }
@@ -395,6 +433,7 @@ final class RadioMetadataEngine {
     // MARK: Scheduling
 
     private var isRunning: Bool { config != nil && (appActive || listeningKey != nil) }
+    private var isBrowsing: Bool { browsing && appActive && channels != nil }
 
     /// Does whatever is due: a resolve pass, resolve retries, the listening
     /// poll or stream, stream watchdogs.
@@ -405,21 +444,30 @@ final class RadioMetadataEngine {
             return
         }
         let now = clock()
-        if passTask == nil, let at = nullPassAt, at <= now {
+        // A cached failure can be due before the playlist loads. Leave all
+        // pass triggers pending until there are descriptors to resolve.
+        if channels != nil, passTask == nil, let at = nullPassAt, at <= now {
             lastNullPass = now
             if passDue == nil { passDue = "a station is gone" }
         }
-        if passTask == nil, let reason = passDue ?? inputsPassReason(now) {
-            passDue = nil
+        if channels != nil, passTask == nil, let reason = passDue ?? inputsPassReason(now) {
             startPass(reason)
         }
-        if appActive, passTask == nil {
+        if appActive, channels != nil, passTask == nil {
             for sc in config.sources {
                 guard let s = sources[sc.key], let at = s.resolveRetryAt, at <= now, !s.busy, s.stopped == nil else { continue }
+                if let until = s.blockedUntil, until > now {
+                    s.resolveRetryAt = until
+                    continue
+                }
                 startResolveRetry(s)
             }
         }
-        serviceListening(now)
+        let listening = listeningKey.flatMap { assignments[$0] }
+        for sc in config.sources {
+            guard let s = sources[sc.key] else { continue }
+            service(s, listening: listening?.source == sc.key ? listening?.match.id : nil, now: now)
+        }
         scheduleWake(now)
     }
 
@@ -446,7 +494,10 @@ final class RadioMetadataEngine {
         guard let config else { return nil }
         var wake: Date?
         func consider(_ d: Date?) {
-            guard let d else { return }
+            // A deadline already past was acted on by this tick, or waits
+            // on something whose end ticks again (a request in flight, a
+            // pass, the channels, a stop): waking for it would spin.
+            guard let d, d > now else { return }
             if wake == nil || d < wake! { wake = d }
         }
         if let last = lastPassAt { consider(last.addingTimeInterval(RadioMetadataRules.passEvery)) }
@@ -454,6 +505,11 @@ final class RadioMetadataEngine {
         for sc in config.sources {
             guard let s = sources[sc.key] else { continue }
             if appActive { consider(s.resolveRetryAt) }
+            if isBrowsing, !s.browseIDs.isEmpty, s.stopped == nil {
+                consider(s.nextBrowseAt)
+                consider(s.blockedUntil)
+                consider(s.lastPollAt?.addingTimeInterval(TimeInterval(s.minPoll)))
+            }
         }
         if let key = listeningKey, let a = assignments[key], let s = sources[a.source], s.stopped == nil {
             consider(s.blockedUntil)
@@ -462,6 +518,8 @@ final class RadioMetadataEngine {
             } else {
                 consider(s.reconnectAt)
                 consider(s.nextPollAt)
+                // The min_poll_seconds floor can hold a poll past nextPollAt.
+                consider(s.lastPollAt?.addingTimeInterval(TimeInterval(s.minPoll)))
             }
             // t moves while the lag grows (a pause): look again soon.
             consider(now.addingTimeInterval(5))
@@ -473,7 +531,9 @@ final class RadioMetadataEngine {
         guard drivesItself else { return }
         cancelWake()
         guard let at = nextWake(now) else { return }
-        let delay = max(at.timeIntervalSince(now), 0.05)
+        // Waking early is harmless (tick schedules again); a far deadline
+        // must not overflow the nanoseconds.
+        let delay = min(max(at.timeIntervalSince(now), 0.05), RadioMetadataRules.passEvery)
         wakeTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -495,9 +555,6 @@ final class RadioMetadataEngine {
 
     @discardableResult
     private func startPass(_ reason: String) -> Task<Void, Never> {
-        // Any pass covers the nulls seen before it starts; one seen during
-        // it defers another.
-        nullPassAt = nil
         let gen = generation
         let task = Task { [weak self] in
             await self?.runPass(reason: reason, gen: gen)
@@ -512,14 +569,17 @@ final class RadioMetadataEngine {
     /// Each source gets the channels no earlier source matched; a source
     /// that fails keeps its last good matches for unchanged descriptors.
     private func runPass(reason: String, gen: Int) async {
-        guard let config, let channels else { return }
+        guard !Task.isCancelled, gen == generation, let config, let channels else { return }
+        // Only a pass that actually starts consumes its pending triggers.
+        passDue = nil
+        nullPassAt = nil
         let sourcesFP = sourcesFingerprint()
         let chFP = channelsFP
         log("[RADIO-META] resolve pass (\(reason)): \(channels.count) radio channels, \(config.sources.count) sources")
         var remaining = channels
         var result: [String: Assignment] = [:]
         for sc in config.sources {
-            guard gen == generation, let s = sources[sc.key] else { return }
+            guard !Task.isCancelled, gen == generation, let s = sources[sc.key] else { return }
             s.resolveRetryAt = nil
             if remaining.isEmpty { continue }
             var got: [String: RadioStationMatch] = [:]
@@ -537,7 +597,7 @@ final class RadioMetadataEngine {
             } else {
                 switch await resolve(s, remaining) {
                 case .success(let answer):
-                    guard gen == generation, sources[sc.key] === s else { return }
+                    guard !Task.isCancelled, gen == generation, sources[sc.key] === s else { return }
                     got = answer.matches
                     var good: [String: RadioMetadataResolveCache.CachedMatch] = [:]
                     for c in remaining { if let m = answer.matches[c.key] { good[c.key] = .init(match: m, descriptor: c.fingerprint) } }
@@ -547,7 +607,7 @@ final class RadioMetadataEngine {
                     noteSuccess(s, duringPass: true)
                     log("[RADIO-META] \(s.key.prefix(8)): matched \(got.count) of \(remaining.count)")
                 case .failure(let f):
-                    guard gen == generation, sources[sc.key] === s else { return }
+                    guard !Task.isCancelled, gen == generation, sources[sc.key] === s else { return }
                     handleFailure(s, f, what: "resolve")
                     outcome = f
                     if s.stopped == nil { s.resolveRetryAt = s.blockedUntil }
@@ -694,7 +754,11 @@ final class RadioMetadataEngine {
         switch f {
         case .status(400, _, _): s.stopped = .badRequest
         case .status(401, _, _), .status(403, _, _): s.stopped = .refused
-        case .status(429, _, let ra): if let ra { wait = max(ra, 1) }
+        case .status(429, _, let ra):
+            if let ra {
+                wait = max(ra, 1)
+                s.retryAfterUntil = max(s.retryAfterUntil ?? .distantPast, clock().addingTimeInterval(wait))
+            }
         default: break
         }
         if let stop = s.stopped {
@@ -703,13 +767,24 @@ final class RadioMetadataEngine {
             onChange?()
             return
         }
-        s.blockedUntil = clock().addingTimeInterval(wait)
+        s.backoffUntil = clock().addingTimeInterval(wait)
         log("[RADIO-META] \(s.key.prefix(8)): \(what) failed (\(f.logDescription)); retrying in \(Int(wait))s")
+    }
+
+    /// A 400 stop ends when the settings or channel descriptors change
+    /// (section 4.5). A source that failed its last pass asks again at
+    /// once; its success runs the whole pass again (noteSuccess).
+    private func liftBadRequest(_ s: SourceState) {
+        guard s.stopped == .badRequest else { return }
+        s.stopped = nil
+        if s.failedLastPass { s.resolveRetryAt = clock() }
     }
 
     private func noteSuccess(_ s: SourceState, duringPass: Bool = false) {
         s.failures = 0
-        s.blockedUntil = nil
+        s.backoffUntil = nil
+        if let until = s.retryAfterUntil, until > clock() { return }
+        s.retryAfterUntil = nil
         s.lastFailure = nil
         // The first success from a source that failed in the last pass runs
         // the whole pass again, so priority comes back (section 4.2).
@@ -719,7 +794,7 @@ final class RadioMetadataEngine {
         }
     }
 
-    // MARK: Listening (section 5.3)
+    // MARK: Listening and browsing (section 5.3)
 
     private func currentLag() -> TimeInterval {
         guard let lag = lagProvider?(), lag.isFinite else { return 0 }
@@ -734,64 +809,62 @@ final class RadioMetadataEngine {
         (config?.liveUpdates ?? false) && !lowPower && !s.pollOnly && (s.info?.offersSSE ?? false)
     }
 
-    private func serviceListening(_ now: Date) {
-        guard let key = listeningKey, let a = assignments[key], let s = sources[a.source] else {
-            for s in sources.values { closeStream(s) }
-            return
-        }
-        for other in sources.values where other !== s { closeStream(other) }
-        guard s.stopped == nil else { return }
-        let station = a.match.id
-        let sk = StationKey(source: s.key, id: station)
-        if gone.contains(sk) {
-            closeStream(s)
-            return
-        }
+    private func service(_ s: SourceState, listening station: String?, now: Date) {
+        let browseDue = isBrowsing && !s.browseIDs.isEmpty && (s.nextBrowseAt ?? .distantPast) <= now
+        if station == nil { closeStream(s) }
+        guard station != nil || browseDue, s.stopped == nil else { return }
         if let until = s.blockedUntil, until > now { return }
         if s.info == nil {
             if !s.busy, s.helloTask == nil { startHello(s) }
             return
         }
-        let lag = currentLag()
+        let lag = station == nil ? 0 : currentLag()
         let t = RadioMetadataRules.onAirTime(now: now, delay: s.config.delaySeconds, lag: lag)
-        if now.timeIntervalSince(t) > TimeInterval(s.maxHistory) {
+        var listenDue: Date?
+        if let station, !gone.contains(StationKey(source: s.key, id: station)), now.timeIntervalSince(t) <= TimeInterval(s.maxHistory) {
+            let h = held[StationKey(source: s.key, id: station)]
+            let needsOlder = h.map { $0.from > t } ?? false
+            if usesStream(s) {
+                serviceStream(s, station: station, t: t, lag: lag, needsOlder: needsOlder, now: now)
+            } else {
+                closeStream(s)
+                var due = h == nil ? Date.distantPast : (s.nextPollAt ?? .distantPast)
+                if needsOlder, let last = s.lastPollAt { due = min(due, last.addingTimeInterval(minimumGap(s))) }
+                listenDue = due
+            }
+        } else {
             closeStream(s)
-            return
         }
-        let h = held[sk]
-        let needsOlder = h.map { $0.from > t } ?? false
-        if usesStream(s) {
-            if let st = s.stream {
-                if st.station != station || st.delay != s.config.delaySeconds || (st.opened && needsOlder) {
-                    closeStream(s)
-                    s.reconnectAt = nil
-                } else if !st.opened, now.timeIntervalSince(st.connectedAt) >= RadioMetadataRules.streamTimeout {
-                    endStream(s, st, failure: .timedOut)
-                    return
-                } else if st.opened, now.timeIntervalSince(st.lastActivity) >= RadioMetadataRules.streamTimeout {
-                    endStream(s, st, failure: .timedOut)
-                    return
-                } else {
-                    return
-                }
+        guard !s.busy, s.historyWaiters == 0 else { return }
+        if let until = s.blockedUntil, until > now { return }
+        if let last = s.lastPollAt, last.addingTimeInterval(TimeInterval(s.minPoll)) > now { return }
+        // If browsing would delay a listening poll, merge both at its deadline.
+        if let due = listenDue, due > now, due.timeIntervalSince(now) < TimeInterval(s.minPoll) { return }
+        let listeningID = (listenDue ?? .distantFuture) <= now ? station : nil
+        var ids = listeningID.map { [$0] } ?? []
+        if browseDue, s.config.delaySeconds <= s.maxHistory {
+            // The listening station has its own clock or a live stream. Other
+            // channels pointing to the same station share its held history.
+            ids += s.browseIDs.filter { $0 != station && !gone.contains(StationKey(source: s.key, id: $0)) }.sorted()
+        }
+        guard !ids.isEmpty else { return }
+        startPoll(s, ids: ids, listening: listeningID, browsing: browseDue, lag: listeningID == nil ? 0 : lag, now: now)
+    }
+
+    private func serviceStream(_ s: SourceState, station: String, t: Date, lag: TimeInterval, needsOlder: Bool, now: Date) {
+        if let st = s.stream {
+            if st.station != station || st.delay != s.config.delaySeconds || (st.opened && needsOlder) {
+                closeStream(s)
+                s.reconnectAt = nil
+            } else {
+                let activity = st.opened ? st.lastActivity : st.connectedAt
+                if now.timeIntervalSince(activity) >= RadioMetadataRules.streamTimeout { endStream(s, st, failure: .timedOut) }
+                return
             }
-            if (s.reconnectAt ?? .distantPast) <= now {
-                connect(s, station: station, t: t, lag: lag, now: now)
-            }
-            return
         }
-        closeStream(s)
-        guard !s.busy else { return }
-        var due = s.nextPollAt ?? .distantPast
-        if h == nil {
-            // A station not held yet: right away, within min_poll_seconds.
-            due = (s.lastPollAt?.addingTimeInterval(TimeInterval(s.minPoll))) ?? .distantPast
-        } else if needsOlder {
-            // The data no longer reaches back to t: ask again without
-            // waiting for poll_after (section 5.3).
-            due = min(due, s.lastPollAt?.addingTimeInterval(minimumGap(s)) ?? .distantPast)
+        if (s.reconnectAt ?? .distantPast) <= now {
+            connect(s, station: station, t: t, lag: lag, now: now)
         }
-        if due <= now { startPoll(s, station: station, t: t, lag: lag, now: now) }
     }
 
     private func startHello(_ s: SourceState) {
@@ -813,15 +886,19 @@ final class RadioMetadataEngine {
         return [station: rev]
     }
 
-    private func startPoll(_ s: SourceState, station: String, t: Date, lag: TimeInterval, now: Date) {
+    private func startPoll(_ s: SourceState, ids: [String], listening: String?, browsing: Bool, lag: TimeInterval, now: Date) {
         let window = RadioMetadataRules.historySeconds(delay: s.config.delaySeconds, lag: lag, maxHistory: s.maxHistory)
-        let known = knownFor(s, station: station, t: t)
+        var known: [String: String] = [:]
+        for id in ids {
+            let t = RadioMetadataRules.onAirTime(now: now, delay: s.config.delaySeconds, lag: id == listening ? lag : 0)
+            if let h = held[StationKey(source: s.key, id: id)], h.from <= t { known[id] = h.rev }
+        }
         s.busy = true
         s.lastPollAt = now
         let gen = generation
         Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.poll(s, ids: [station], known: known, window: window, gen: gen)
+            let outcome = await self.poll(s, ids: ids, known: known, window: window, gen: gen)
             guard gen == self.generation, self.sources[s.config.key] === s else { return }
             s.busy = false
             switch outcome {
@@ -829,11 +906,19 @@ final class RadioMetadataEngine {
                 self.noteSuccess(s)
                 let interval = RadioMetadataRules.pollInterval(pollAfter: pollAfter, minRefresh: self.config?.minRefreshSeconds ?? 30,
                                                                minPoll: s.minPoll, lowPower: self.lowPower)
-                s.interval = interval
-                s.nextPollAt = self.clock().addingTimeInterval(interval)
+                if let listening, let key = self.listeningKey, self.assignments[key]?.match.id == listening {
+                    s.interval = interval
+                    s.nextPollAt = self.clock().addingTimeInterval(interval)
+                }
+                if browsing {
+                    let gap = max(interval, self.lowPower ? 120 : 60)
+                    s.browseInterval = gap
+                    s.nextBrowseAt = self.clock().addingTimeInterval(gap)
+                }
             case .failure(let f):
                 self.handleFailure(s, f, what: "now playing")
-                s.nextPollAt = s.blockedUntil
+                if listening != nil { s.nextPollAt = s.blockedUntil }
+                if browsing { s.nextBrowseAt = s.blockedUntil }
             }
             self.onChange?()
             self.tick()
@@ -849,6 +934,9 @@ final class RadioMetadataEngine {
         let size = max(s.info?.maxIDs ?? 500, 1)
         var start = 0
         while start < ids.count {
+            // Listening is first. Leave the next browsing round due when
+            // the list disappears partway through a large playlist.
+            if start > 0, !isBrowsing { return .failure(.cancelled) }
             let chunk = Array(ids[start..<min(start + size, ids.count)])
             if let f = await pollBatch(s, chunk, known: known, window: window, gen: gen, pollAfter: &pollAfter) { return .failure(f) }
             start += size
@@ -858,7 +946,8 @@ final class RadioMetadataEngine {
 
     private func pollBatch(_ s: SourceState, _ ids: [String], known: [String: String], window: Int, gen: Int,
                            pollAfter: inout Int) async -> RadioMetadataFailure? {
-        let bknown = known.filter { ids.contains($0.key) }
+        var bknown: [String: String] = [:]
+        for id in ids { bknown[id] = known[id] }
         let body = RadioMetadataNowPlayingAnswer.requestBody(ids: ids, known: bknown, historySeconds: window)
         switch await send(s, method: "POST", path: "/v1/nowplaying", body: body) {
         case .failure(.status(413, _, _)) where ids.count > 1:
@@ -944,6 +1033,7 @@ final class RadioMetadataEngine {
         log("[RADIO-META] \(key.prefix(8)): opening a stream for \(station)")
         st.task = Task { [weak self] in
             do {
+                try Task.checkCancellation()
                 let resp = try await transport.openStream(request)
                 guard let self else { return }
                 guard resp.status == 200 else {
@@ -1059,6 +1149,23 @@ final class RadioMetadataEngine {
 
     // MARK: Delay by ear (section 5.1)
 
+    /// Reserve the next polling slot while the sheet waits. An automatic
+    /// poll due at the same instant must not move the deadline every time.
+    func historyWhenReady(for channelKey: String, waitUntil: (Date) async throws -> Void) async -> Result<[RadioTrack], RadioMetadataHistoryError> {
+        guard let a = assignments[channelKey], let s = sources[a.source] else { return .failure(.noMatch) }
+        s.historyWaiters += 1
+        defer {
+            s.historyWaiters -= 1
+            tick()
+        }
+        while !Task.isCancelled, sources[a.source] === s, assignments[channelKey] == a {
+            let result = await history(for: channelKey)
+            guard case .failure(.waiting(let until)) = result else { return result }
+            do { try await waitUntil(until) } catch { break }
+        }
+        return .failure(.failed(.cancelled))
+    }
+
     /// Every track the channel's source holds within its
     /// `max_history_seconds`, newest first. Like any request it waits for
     /// the section 4.5 rules: never to a stopped source, never during its
@@ -1073,7 +1180,11 @@ final class RadioMetadataEngine {
             handleFailure(s, f, what: "service info")
             return .failure(s.stopped.map { .stopped($0) } ?? .failed(f))
         }
-        guard sources[a.source] === s else { return .failure(.failed(.cancelled)) }
+        guard !Task.isCancelled, sources[a.source] === s, assignments[channelKey] == a else { return .failure(.failed(.cancelled)) }
+        if let stop = s.stopped { return .failure(.stopped(stop)) }
+        // A shared hello may have resumed another caller first.
+        let afterHello = historyRefreshAvailableAt(for: channelKey)
+        if afterHello > clock() { return .failure(.waiting(until: afterHello)) }
         let window = s.maxHistory
         s.lastPollAt = clock()
         var pollAfter = 0
@@ -1105,21 +1216,22 @@ final class RadioMetadataEngine {
     func runTest() async -> [RadioMetadataSourceReport] {
         guard let config else { return [] }
         for s in sources.values {
+            if let until = s.retryAfterUntil, until > clock() { continue }
             s.info = nil
             s.stopped = nil
             s.failures = 0
-            s.blockedUntil = nil
+            s.backoffUntil = nil
             s.lastFailure = nil
             s.pollOnly = false
             s.failedConnects = 0
         }
         for sc in config.sources {
             guard let s = sources[sc.key] else { continue }
+            if let until = s.retryAfterUntil, until > clock() { continue }
             if let f = await ensureHello(s) { handleFailure(s, f, what: "service info") }
         }
         if let p = passTask { await p.value }
         if channels != nil {
-            passDue = nil
             await startPass("Test").value
         }
         return self.config?.sources.compactMap { report(sourceKey: $0.key) } ?? []
@@ -1144,11 +1256,25 @@ final class RadioMetadataEngine {
     // MARK: Plumbing
 
     private func send(_ s: SourceState, method: String, path: String, body: Data?) async -> Result<RadioMetadataHTTPResponse, RadioMetadataFailure> {
+        // Recheck before every batch, including a 413 split or a request
+        // resumed after a shared hello. An ID can already name a new URL.
+        guard !Task.isCancelled, sources[s.key] === s, s.stopped == nil else { return .failure(.cancelled) }
+        if let until = s.retryAfterUntil, until > clock() { return .failure(.cancelled) }
         let request = RadioMetadataRequest.make(base: s.config.url, path: path, method: method, body: body,
                                                 token: s.config.token, userAgent: userAgent,
                                                 timeout: RadioMetadataRules.requestTimeout)
+        let id = UUID()
+        let task = Task { [transport] in
+            try Task.checkCancellation()
+            return try await transport.send(request)
+        }
+        s.requests[id] = task
+        defer { s.requests[id] = nil }
         do {
-            let resp = try await transport.send(request)
+            let resp = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
+            guard !Task.isCancelled, sources[s.key] === s else { return .failure(.cancelled) }
             guard resp.status == 200 else { return .failure(.from(status: resp.status, headers: resp.headers, body: resp.body)) }
             return .success(resp)
         } catch {
@@ -1185,15 +1311,21 @@ final class RadioMetadataEngine {
 
     private func dropSource(_ key: String) {
         guard let s = sources.removeValue(forKey: key) else { return }
-        closeStream(s)
+        cancelRequests(s)
         held = held.filter { $0.key.source != key }
         gone = gone.filter { $0.source != key }
         assignments = assignments.filter { $0.value.source != key }
     }
 
+    private func cancelRequests(_ s: SourceState) {
+        closeStream(s)
+        s.helloTask?.cancel()
+        for request in s.requests.values { request.cancel() }
+    }
+
     private func resetAll() {
         generation += 1
-        for s in sources.values { closeStream(s) }
+        for s in sources.values { cancelRequests(s) }
         passTask?.cancel()
         passTask = nil
         cancelWake()

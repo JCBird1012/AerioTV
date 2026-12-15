@@ -528,6 +528,24 @@ do {
     let bad = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":"oops"}}"#
     let b = SetupProtocol.decodePayload(Data(bad.utf8))
     check(b != nil && b?.playlist.radioMetadata == nil, "a malformed radioMetadata is dropped, the setup still applies")
+    let oneBad = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":{"sources":[{"id":"X","url":"http://x","token":"t"},{"url":"http://no-id"},null],"liveUpdates":true}}}"#
+    let ob = SetupProtocol.decodePayload(Data(oneBad.utf8))?.playlist.radioMetadata
+    eq(ob?.sources.map(\.id), ["X"], "a source without an id is dropped, never the others")
+    eq(ob?.sources.first?.token, "t", "the kept source keeps its token")
+    eq(ob?.liveUpdates, true, "and the rest of the object stays")
+    let notArray = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":{"sources":{"id":"X"}}}}"#
+    let na = SetupProtocol.decodePayload(Data(notArray.utf8))
+    check(na != nil && na?.playlist.radioMetadata == nil,
+          "sources that is not an array drops the object (receiver untouched), never reads as no sources")
+    for part in [#"{}"#, #"{"sources":null}"#, #"{"sources":[]}"#, #"{"sources":[null,{"url":"http://no-id"}]}"#,
+                 #"{"sources":[{"id":" ","url":"https://valid"},{"id":"X","url":"ftp://invalid"}]}"#] {
+        let json = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":\#(part)}}"#
+        let p = SetupProtocol.decodePayload(Data(json.utf8))
+        check(p != nil && p?.playlist.radioMetadata == nil, "an unusable handoff leaves existing sources and tokens alone: \(part)")
+    }
+    let duplicates = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":{"sources":[{"id":"X","url":"http://x","token":"first"},{"id":" x ","url":"https://other","token":"second"}]}}}"#
+    let unique = SetupProtocol.decodePayload(Data(duplicates.utf8))?.playlist.radioMetadata
+    eq(unique?.sources, [.init(id: "X", url: "http://x", token: "first")], "duplicate ids cannot overwrite the first source's token")
 
     let dpl = SetupProtocol.PlaylistPart(type: "dispatcharr", name: "Home", url: "http://127.0.0.1:1",
                                          credential: .init(apiKey: "K"), id: "S", radioMetadata: rm)

@@ -22,8 +22,7 @@ struct RadioDelayByEarView: View {
     @State private var failure: String?
     @State private var refreshAt = Date.distantPast
     @State private var setLine: String?
-    /// The load that waits for the source to allow a request.
-    @State private var waitTask: Task<Void, Never>?
+    @State private var refreshID = 0
 
     private var center: RadioNowPlayingCenter { RadioNowPlayingCenter.shared }
 
@@ -34,45 +33,29 @@ struct RadioDelayByEarView: View {
         openedAt = Date()
         lag = center.currentLag()
         debugLog("[RADIO-META] delay sheet opened (lag \(Int(lag))s)")
-        Task { await load() }
-    }
-
-    /// Refresh: a pending wait gives way to a load now. Never called from
-    /// the wait itself, which would cancel the request it is about to send.
-    private func reload() {
-        waitTask?.cancel()
-        waitTask = nil
-        Task { await load() }
     }
 
     private func load() async {
+        open()
         loading = true
         failure = nil
-        let r = await center.engine.history(for: channelID)
+        let r = await center.engine.historyWhenReady(for: channelID) { until in
+            let wait = min(max(until.timeIntervalSinceNow, 0), RadioMetadataRules.maxRetryAfter)
+            try await Task.sleep(for: .seconds(wait))
+        }
+        guard !Task.isCancelled else { return }
         refreshAt = center.engine.historyRefreshAvailableAt(for: channelID)
+        loading = false
         switch r {
         case .success(let t):
-            loading = false
             tracks = t
         case .failure(.waiting(let until)):
-            // The source's backoff, Retry-After, or min_poll_seconds: ask
-            // again by itself once it allows (section 4.5).
             refreshAt = until
-            let wait = max(until.timeIntervalSinceNow, 0) + 0.1
-            waitTask = Task {
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                waitTask = nil
-                await load()
-            }
         case .failure(.stopped(let stop)):
-            loading = false
             failure = stop == .refused ? RadioMetadataCopy.refusedToken : RadioMetadataCopy.badRequest
         case .failure(.noMatch):
-            loading = false
             failure = RadioMetadataCopy.noTracks
         case .failure(.failed(let f)):
-            loading = false
             let url = center.source(for: channelID).flatMap { RadioMetadataSettingsModel.url($0.source.url) }
             failure = RadioMetadataVerdictLine.line(for: f, url: url)
         }
@@ -126,15 +109,14 @@ struct RadioDelayByEarView: View {
     /// Refresh, no sooner than `min_poll_seconds` after the last request.
     private var refreshButton: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            Button(RadioMetadataCopy.refresh) { reload() }
+            Button(RadioMetadataCopy.refresh) { refreshID += 1 }
                 .disabled(loading || setLine != nil || ctx.date < refreshAt)
         }
     }
 
     var body: some View {
-        content
-            .onAppear(perform: open)
-            .onDisappear { waitTask?.cancel() }
+        // Dismissing cancels the wait or HTTP request and releases the slot.
+        content.task(id: refreshID) { await load() }
     }
 
     #if os(tvOS)

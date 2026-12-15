@@ -104,22 +104,27 @@ enum RadioMetadataURL {
     /// and trailing slashes are dropped; a path (a reverse-proxy prefix) is
     /// kept.
     static func validate(_ raw: String) -> Result<URL, RadioMetadataURLProblem> {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return .failure(.empty) }
-        while s.hasSuffix("/") { s.removeLast() }
-        guard let comps = URLComponents(string: s), let scheme = comps.scheme?.lowercased(),
+        guard var comps = URLComponents(string: s), let scheme = comps.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return .failure(.notHTTP) }
         guard let host = comps.host, !host.isEmpty else { return .failure(.noHost) }
         if comps.user != nil || comps.password != nil { return .failure(.hasCredentials) }
-        guard let url = URL(string: s) else { return .failure(.notHTTP) }
+        while comps.percentEncodedPath.hasSuffix("/") { comps.percentEncodedPath.removeLast() }
+        guard let url = comps.url else { return .failure(.notHTTP) }
         return .success(url)
     }
 
     /// The URL for `path` (`/v1`, `/v1/resolve`, ...) under a base URL.
     static func endpoint(_ base: URL, _ path: String) -> URL {
-        var s = base.absoluteString
-        while s.hasSuffix("/") { s.removeLast() }
-        return URL(string: s + path) ?? base
+        base.appendingPathComponent(path)
+    }
+
+    /// Scheme and port changes can point to a different service on the same host.
+    static func origin(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased(), !host.isEmpty,
+              let port = RedirectAuthPolicy.effectivePort(url) else { return nil }
+        return "\(scheme)://\(host):\(port)"
     }
 
     /// Top-level domains on the HSTS preload list, which `URLSession`
@@ -140,6 +145,22 @@ enum RadioMetadataURL {
     }
 }
 
+/// The origin and bearer token travel together in a single Keychain item.
+/// The playlist record may arrive before or after that item. Neither a
+/// changed record nor an unbound token is proof of a new destination.
+enum RadioMetadataToken {
+    static func storedValue(_ token: String, for url: URL) -> String? {
+        guard let origin = RadioMetadataURL.origin(url), !token.isEmpty else { return nil }
+        return String(decoding: RadioMetadataJSON.body(["origin": origin, "token": token]), as: UTF8.self)
+    }
+
+    static func read(_ value: String?, for url: URL) -> String? {
+        guard let value, let origin = RadioMetadataURL.origin(url),
+              let item = RadioMetadataJSON.object(Data(value.utf8)), item["origin"] as? String == origin else { return nil }
+        return RadioMetadataJSON.string(item["token"])
+    }
+}
+
 // MARK: - Rules (sections 4.2, 4.5, 5.1, 5.3, 5.4)
 
 enum RadioMetadataRules {
@@ -154,6 +175,9 @@ enum RadioMetadataRules {
     /// 4.5 backoff.
     static let backoffStart: TimeInterval = 15
     static let backoffMax: TimeInterval = 600
+    /// 4.5: the longest `Retry-After` honoured, so a nonsense value cannot
+    /// park a source for years or overflow a timer.
+    static let maxRetryAfter: TimeInterval = 86_400
     /// 4.2: a `null` station resolves again at most this often per playlist.
     static let nullResolveEvery: TimeInterval = 600
     /// 4.2: a full pass at least this often.

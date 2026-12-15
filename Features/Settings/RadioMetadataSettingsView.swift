@@ -36,10 +36,14 @@ final class RadioMetadataSettingsModel: ObservableObject {
 
     private func reload() {
         let s = RadioMetadataStore.settings(for: playlistID)
-        if s != settings { settings = s }
+        if s != settings {
+            testLines = [:]
+            settings = s
+        }
     }
 
     private func store(_ s: RadioMetadataSettings) {
+        testLines = [:]
         settings = s
         RadioMetadataStore.save(s, for: playlistID, origin: .user)
     }
@@ -51,13 +55,11 @@ final class RadioMetadataSettingsModel: ObservableObject {
         return settings.sources.first { $0.key == id.lowercased() }
     }
 
-    /// The source's line on the list: the last Test, else what the engine
-    /// knows about it this session.
+    /// Live failures and recoveries take precedence over a past Test.
     func statusLine(for s: RadioMetadataSource) -> (text: String, ok: Bool)? {
-        if let t = testLines[s.key] { return t }
         guard RadioNowPlayingCenter.shared.activePlaylistID == playlistID,
               let report = RadioNowPlayingCenter.shared.engine.report(sourceKey: s.key),
-              let text = RadioMetadataVerdictLine.line(for: report, url: Self.url(s.url)) else { return nil }
+              let text = RadioMetadataVerdictLine.line(for: report, url: Self.url(s.url)) else { return testLines[s.key] }
         return (text, report.stopped == nil && report.lastFailure == nil)
     }
 
@@ -106,7 +108,7 @@ final class RadioMetadataSettingsModel: ObservableObject {
 
     /// Adds a source at the end, or updates one. Returns its id.
     @discardableResult
-    func upsert(id: String?, url: URL, token: String, delay: Int) -> String {
+    func upsert(id: String?, url: URL, token: String?, delay: Int) -> String {
         var s = settings
         let sid: String
         if let id, let i = s.sources.firstIndex(where: { $0.key == id.lowercased() }) {
@@ -118,8 +120,7 @@ final class RadioMetadataSettingsModel: ObservableObject {
             s.sources.append(new)
             sid = new.id
         }
-        RadioMetadataStore.setToken(token, for: sid)
-        testLines[sid.lowercased()] = nil
+        if let token { RadioMetadataStore.setToken(token, for: sid, url: url) }
         store(s)
         return sid
     }
@@ -144,7 +145,7 @@ final class RadioMetadataSettingsModel: ObservableObject {
         testedInactive = true
         for s in settings.sources {
             guard let url = Self.url(s.url) else { continue }
-            switch await center.probe(url: url, token: RadioMetadataStore.token(for: s.id)) {
+            switch await center.probe(url: url, token: RadioMetadataStore.token(for: s.id, url: url)) {
             case .success(let info): testLines[s.key] = (RadioMetadataCopy.serviceLine(info), true)
             case .failure(let f): testLines[s.key] = (RadioMetadataVerdictLine.line(for: f, url: url), false)
             }
@@ -356,7 +357,9 @@ struct RadioMetadataSourceEditor: View {
     let sourceID: String?
 
     @State private var url = ""
-    @State private var token = ""
+    @State private var savedToken = ""
+    @State private var savedOrigin: String?
+    @State private var typedToken: String?
     @State private var delay = 0
     @State private var savedID: String?
     @State private var saving = false
@@ -371,6 +374,16 @@ struct RadioMetadataSourceEditor: View {
     private var index: Int? { currentID.flatMap { id in model.settings.sources.firstIndex { $0.key == id.lowercased() } } }
 
     private static let delayStops = Array(stride(from: 0, through: 300, by: 5))
+
+    /// A prefilled value is never a token the user typed for a new origin.
+    private var tokenBinding: Binding<String> {
+        Binding(get: {
+            if let typedToken { return typedToken }
+            guard let savedOrigin, let u = RadioMetadataSettingsModel.url(url),
+                  RadioMetadataURL.origin(u) == savedOrigin else { return "" }
+            return savedToken
+        }, set: { typedToken = $0 })
+    }
 
     private var maxHistory: Int? {
         if let current, let info = model.report(for: current)?.info { return info.maxHistorySeconds }
@@ -392,7 +405,10 @@ struct RadioMetadataSourceEditor: View {
         if let s = current {
             url = s.url
             delay = s.delaySeconds
-            token = RadioMetadataStore.token(for: s.id) ?? ""
+            if let u = RadioMetadataSettingsModel.url(s.url) {
+                savedOrigin = RadioMetadataURL.origin(u)
+                savedToken = RadioMetadataStore.token(for: s.id, url: u) ?? ""
+            }
         }
     }
 
@@ -402,12 +418,16 @@ struct RadioMetadataSourceEditor: View {
             result = (RadioMetadataCopy.urlProblem(p), false)
         case .success(let u):
             url = u.absoluteString
-            savedID = model.upsert(id: currentID, url: u, token: token, delay: delay)
+            let id = model.upsert(id: currentID, url: u, token: typedToken, delay: delay)
+            savedID = id
+            typedToken = nil
+            savedOrigin = RadioMetadataURL.origin(u)
+            let token = RadioMetadataStore.token(for: id, url: u)
+            savedToken = token ?? ""
             result = nil
             saving = true
-            let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
             Task {
-                let r = await RadioNowPlayingCenter.shared.probe(url: u, token: t.isEmpty ? nil : t)
+                let r = await RadioNowPlayingCenter.shared.probe(url: u, token: token)
                 saving = false
                 switch r {
                 case .success(let info):
@@ -464,7 +484,7 @@ struct RadioMetadataSourceEditor: View {
                     SettingsTextField(RadioMetadataCopy.serviceURL, placeholder: RadioMetadataCopy.serviceURLPlaceholder,
                                       text: $url, helper: RadioMetadataCopy.serviceURLHelper, keyboardType: .URL)
                     SettingsTextField(RadioMetadataCopy.token, placeholder: RadioMetadataCopy.tokenPlaceholder,
-                                      text: $token, helper: RadioMetadataCopy.tokenHelper, isSecure: true)
+                                      text: tokenBinding, helper: RadioMetadataCopy.tokenHelper, isSecure: true)
                     HStack(spacing: 16) {
                         TVCompactButton(title: RadioMetadataCopy.save, role: .primary, disabled: saving) { save() }
                         resultView
@@ -510,7 +530,7 @@ struct RadioMetadataSourceEditor: View {
                                   text: $url, helper: RadioMetadataCopy.serviceURLHelper, keyboardType: .URL)
                     .listRowBackground(Color.cardBackground)
                 SettingsTextField(RadioMetadataCopy.token, placeholder: RadioMetadataCopy.tokenPlaceholder,
-                                  text: $token, helper: RadioMetadataCopy.tokenHelper, isSecure: true)
+                                  text: tokenBinding, helper: RadioMetadataCopy.tokenHelper, isSecure: true)
                     .listRowBackground(Color.cardBackground)
                 HStack(spacing: 12) {
                     Button(RadioMetadataCopy.save) { save() }

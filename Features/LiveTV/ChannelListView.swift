@@ -77,6 +77,7 @@ enum DefaultChannelGroupStore {
 // The store begins fetching as soon as any server is configured, so this view is
 // typically ready instantly when the user switches to the Live TV tab.
 struct ChannelListView: View {
+    var isSelected = true
     /// Re-renders on a live theme change (sync apply, profile switch); the Color tokens read ThemeManager.shared directly.
     @ObservedObject private var themeLive = ThemeManager.shared
     @EnvironmentObject private var nowPlaying: NowPlayingManager
@@ -2039,6 +2040,10 @@ struct ChannelListView: View {
             }
         } else {
             channelListContent
+                .onChange(of: isSelected && (!nowPlaying.isActive || nowPlaying.isMinimized), initial: true) { _, visible in
+                    RadioNowPlayingCenter.shared.setListVisible(visible)
+                }
+                .onDisappear { RadioNowPlayingCenter.shared.setListVisible(false) }
         }
     }
 
@@ -4311,21 +4316,48 @@ struct ChannelRow: View {
     @State private var showRemoveFavoriteConfirmation = false
     #endif
 
+    @ViewBuilder
+    private func collapsedRow(_ track: RadioTrack?, _ stationLogo: URL?) -> some View {
+        #if os(tvOS)
+        tvRow(track: track, logo: item.logoURL ?? stationLogo)
+            .alert("Remove Favorite?", isPresented: $showRemoveFavoriteConfirmation) {
+                Button("Cancel", role: .cancel) {}
+                Button("Remove", role: .destructive) { favoritesStore.toggle(item) }
+            } message: {
+                Text("Remove \"\(item.name)\" from Favorites?")
+            }
+        #else
+        iOSRow(track: track, logo: item.logoURL ?? stationLogo)
+        #endif
+    }
+
+    /// A song replaces only the collapsed programme text and timeline. The
+    /// expanded schedule and the programme info action still belong to the EPG.
+    private func radioLines(_ track: RadioTrack, titleSize: CGFloat, artistSize: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: track.title)
+                .scaledFont(.system(size: titleSize, weight: .medium).subtext())
+                .foregroundColor(.contrastText(.accentPrimary))
+                .lineLimit(1)
+            if let artist = track.artist ?? track.subtitle {
+                Text(verbatim: artist)
+                    .scaledFont(.system(size: artistSize).subtext())
+                    .foregroundColor(.contrastText(.textSecondary))
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
         let _ = TabProbe.body("ChannelRow", key: item.id)
         let _ = nowNext.bind(item.id)
         VStack(spacing: 0) {
-            #if os(tvOS)
-            tvRow
-                .alert("Remove Favorite?", isPresented: $showRemoveFavoriteConfirmation) {
-                    Button("Cancel", role: .cancel) {}
-                    Button("Remove", role: .destructive) { favoritesStore.toggle(item) }
-                } message: {
-                    Text("Remove \"\(item.name)\" from Favorites?")
-                }
-            #else
-            iOSRow
-            #endif
+            if item.isRadio {
+                RadioListRowReader(channelID: item.id, content: collapsedRow)
+            } else {
+                collapsedRow(nil, nil)
+            }
 
             if isExpanded {
                 GuideChannelSliceScope(channelID: item.id) { guidePanel }
@@ -4480,7 +4512,7 @@ struct ChannelRow: View {
     @FocusState private var expandFocused: Bool
 
     @ViewBuilder
-    private var tvRow: some View {
+    private func tvRow(track: RadioTrack?, logo: URL?) -> some View {
         HStack(spacing: 0) {
 
             // ── Star button ───────────────────────────────────────────────
@@ -4534,7 +4566,7 @@ struct ChannelRow: View {
                     // (Logan 2026-09-16). The list row keeps the channel name
                     // in its text column, hence showName: false.
                     if showChannelLogos || showChannelNumbers {
-                        ChannelBadge(logoURL: item.logoURL,
+                        ChannelBadge(logoURL: logo,
                                      number: item.number,
                                      name: item.name,
                                      showLogo: showChannelLogos,
@@ -4575,7 +4607,9 @@ struct ChannelRow: View {
                             }
                         }
 
-                        if let prog = liveProgram {
+                        if let track {
+                            radioLines(track, titleSize: 22, artistSize: 18)
+                        } else if let prog = liveProgram {
                             HStack(spacing: 8) {
                                 MarqueeText(text: prog.title,
                                             font: .system(size: 22).subtext(),
@@ -4610,7 +4644,7 @@ struct ChannelRow: View {
                         // No fallback to group/category name, see
                         // `liveProgram` doc on ChannelRow.
 
-                        if let prog = liveProgram {
+                        if track == nil, let prog = liveProgram {
                             nowPlayingProgressBar(start: prog.start, end: prog.end)
                                 .padding(.top, 4)
                         }
@@ -4670,7 +4704,7 @@ struct ChannelRow: View {
 
     // MARK: - iOS / iPadOS Row (unchanged)
     #if !os(tvOS)
-    private var iOSRow: some View {
+    private func iOSRow(track: RadioTrack?, logo: URL?) -> some View {
         // `s` is the Live TV List scale slider (Appearance → Display
         // Scale → Live TV List). Sizes multiply by `s` so dragging
         // the slider resizes the row live. `isWide` still drives the
@@ -4682,7 +4716,7 @@ struct ChannelRow: View {
             // (Logan 2026-09-16). showName is false here because the row's
             // text column owns the channel name.
             if showChannelLogos || showChannelNumbers {
-                ChannelBadge(logoURL: item.logoURL,
+                ChannelBadge(logoURL: logo,
                              number: item.number,
                              name: item.name,
                              showLogo: showChannelLogos,
@@ -4737,7 +4771,9 @@ struct ChannelRow: View {
                         .accessibilityLabel("matched: \(line)")
                 }
 
-                if let prog = liveProgram {
+                if let track {
+                    radioLines(track, titleSize: (isWide ? 15 : 13) * s, artistSize: (isWide ? 13 : 12) * s)
+                } else if let prog = liveProgram {
                     HStack(spacing: 8) {
                         MarqueeText(text: prog.title,
                                     font: .system(size: (isWide ? 15 : 11) * s).subtext(),
@@ -4773,7 +4809,7 @@ struct ChannelRow: View {
                 // channel's group/category name. v1.6.10, see
                 // `liveProgram` doc.
 
-                if let prog = liveProgram {
+                if track == nil, let prog = liveProgram {
                     nowPlayingProgressBar(start: prog.start, end: prog.end)
                 }
             }
