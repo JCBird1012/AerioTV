@@ -22,6 +22,8 @@ struct RadioDelayByEarView: View {
     @State private var failure: String?
     @State private var refreshAt = Date.distantPast
     @State private var setLine: String?
+    /// The load that waits for the source to allow a request.
+    @State private var waitTask: Task<Void, Never>?
 
     private var center: RadioNowPlayingCenter { RadioNowPlayingCenter.shared }
 
@@ -36,14 +38,34 @@ struct RadioDelayByEarView: View {
     }
 
     private func load() async {
+        waitTask?.cancel()
+        waitTask = nil
         loading = true
         failure = nil
         let r = await center.engine.history(for: channelID)
         refreshAt = center.engine.historyRefreshAvailableAt(for: channelID)
-        loading = false
         switch r {
-        case .success(let t): tracks = t
-        case .failure(let f):
+        case .success(let t):
+            loading = false
+            tracks = t
+        case .failure(.waiting(let until)):
+            // The source's backoff, Retry-After, or min_poll_seconds: ask
+            // again by itself once it allows (section 4.5).
+            refreshAt = until
+            let wait = max(until.timeIntervalSinceNow, 0) + 0.1
+            waitTask = Task {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                await load()
+            }
+        case .failure(.stopped(let stop)):
+            loading = false
+            failure = stop == .refused ? RadioMetadataCopy.refusedToken : RadioMetadataCopy.badRequest
+        case .failure(.noMatch):
+            loading = false
+            failure = RadioMetadataCopy.noTracks
+        case .failure(.failed(let f)):
+            loading = false
             let url = center.source(for: channelID).flatMap { RadioMetadataSettingsModel.url($0.source.url) }
             failure = RadioMetadataVerdictLine.line(for: f, url: url)
         }
@@ -103,7 +125,9 @@ struct RadioDelayByEarView: View {
     }
 
     var body: some View {
-        content.onAppear(perform: open)
+        content
+            .onAppear(perform: open)
+            .onDisappear { waitTask?.cancel() }
     }
 
     #if os(tvOS)

@@ -75,6 +75,15 @@ struct RadioNowPlaying: Equatable, Sendable {
         guard let second = secondLine else { return track.title }
         return "\(track.title) · \(second)"
     }
+
+    /// Changes whenever anything a surface shows changes: the track, a
+    /// corrected field on it (artist, subtitle, artwork, duration, start),
+    /// or the station logo. Not `t`, which moves every second.
+    var displayKey: String {
+        [channelKey, track.title, secondLine ?? "", track.artworkURL?.absoluteString ?? "",
+         stationLogoURL?.absoluteString ?? "", track.duration.map { String($0) } ?? "",
+         String(track.startedAt.timeIntervalSince1970)].joined(separator: "\u{1}")
+    }
 }
 
 /// One source's state, for Settings and the Test action (section 5.1).
@@ -90,6 +99,18 @@ struct RadioMetadataSourceReport: Equatable, Sendable {
     var matched: Int
     var offered: Int
     var delayExceedsHistory: Bool
+}
+
+/// Why the Delay sheet's list did not load (section 5.1).
+enum RadioMetadataHistoryError: Error, Equatable, Sendable {
+    /// The channel has no match, or its station is gone.
+    case noMatch
+    /// The source is stopped (section 4.5).
+    case stopped(RadioMetadataSourceReport.Stop)
+    /// Not before this time: the source's backoff or `Retry-After`, or
+    /// `min_poll_seconds` since its last now-playing request.
+    case waiting(until: Date)
+    case failed(RadioMetadataFailure)
 }
 
 // MARK: - Device cache (section 4.2: matches kept on the device, not synced)
@@ -501,11 +522,16 @@ final class RadioMetadataEngine {
             guard gen == generation, let s = sources[sc.key] else { return }
             s.resolveRetryAt = nil
             if remaining.isEmpty { continue }
-            if s.stopped != nil { continue }
             var got: [String: RadioStationMatch] = [:]
             let now = clock()
             var outcome: RadioMetadataFailure?
-            if let until = s.blockedUntil, until > now {
+            if s.stopped != nil {
+                // Stopped by a 400, 401, or 403: no request until the user
+                // changes something (or, for a 400, the next session), but
+                // its earlier matches stand like any failed source's
+                // (section 4.2), so lower sources do not take its channels.
+                outcome = s.lastFailure ?? .unexpectedBody
+            } else if let until = s.blockedUntil, until > now {
                 outcome = s.lastFailure ?? .unexpectedBody
                 s.resolveRetryAt = until
             } else {
@@ -528,7 +554,6 @@ final class RadioMetadataEngine {
                 }
             }
             if outcome != nil {
-                if s.stopped != nil { continue }
                 s.failedLastPass = true
                 for c in remaining {
                     if let cm = s.lastGood[c.key], cm.descriptor == c.fingerprint { got[c.key] = cm.match }
@@ -1035,32 +1060,42 @@ final class RadioMetadataEngine {
     // MARK: Delay by ear (section 5.1)
 
     /// Every track the channel's source holds within its
-    /// `max_history_seconds`, newest first.
-    func history(for channelKey: String) async -> Result<[RadioTrack], RadioMetadataFailure> {
-        guard let a = assignments[channelKey], let s = sources[a.source] else { return .failure(.unexpectedBody) }
+    /// `max_history_seconds`, newest first. Like any request it waits for
+    /// the section 4.5 rules: never to a stopped source, never during its
+    /// backoff or `Retry-After`, and no sooner than `min_poll_seconds` after
+    /// the last now-playing request.
+    func history(for channelKey: String) async -> Result<[RadioTrack], RadioMetadataHistoryError> {
+        guard let a = assignments[channelKey], let s = sources[a.source] else { return .failure(.noMatch) }
+        if let stop = s.stopped { return .failure(.stopped(stop)) }
+        let ready = historyRefreshAvailableAt(for: channelKey)
+        if ready > clock() { return .failure(.waiting(until: ready)) }
         if let f = await ensureHello(s) {
             handleFailure(s, f, what: "service info")
-            return .failure(f)
+            return .failure(s.stopped.map { .stopped($0) } ?? .failed(f))
         }
-        guard sources[a.source] === s else { return .failure(.cancelled) }
+        guard sources[a.source] === s else { return .failure(.failed(.cancelled)) }
         let window = s.maxHistory
         s.lastPollAt = clock()
         var pollAfter = 0
         if let f = await pollBatch(s, [a.match.id], known: [:], window: window, gen: generation, pollAfter: &pollAfter) {
             handleFailure(s, f, what: "history")
-            return .failure(f)
+            return .failure(s.stopped.map { .stopped($0) } ?? .failed(f))
         }
         noteSuccess(s)
         onChange?()
-        guard let h = held[StationKey(source: s.key, id: a.match.id)] else { return .failure(.unexpectedBody) }
+        // A null answer: the station is gone.
+        guard let h = held[StationKey(source: s.key, id: a.match.id)] else { return .failure(.noMatch) }
         return .success(h.tracks.sorted { $0.startedAt > $1.startedAt })
     }
 
-    /// When the Delay sheet may ask again: no sooner than `min_poll_seconds`
-    /// after the source's last now-playing request.
+    /// When the Delay sheet may ask: after the source's backoff or
+    /// `Retry-After`, and `min_poll_seconds` after its last now-playing
+    /// request.
     func historyRefreshAvailableAt(for channelKey: String) -> Date {
-        guard let a = assignments[channelKey], let s = sources[a.source], let last = s.lastPollAt else { return .distantPast }
-        return last.addingTimeInterval(TimeInterval(s.minPoll))
+        guard let a = assignments[channelKey], let s = sources[a.source] else { return .distantPast }
+        var at = s.lastPollAt.map { $0.addingTimeInterval(TimeInterval(s.minPoll)) } ?? .distantPast
+        if let until = s.blockedUntil, until > at { at = until }
+        return at
     }
 
     // MARK: Test (section 5.1)

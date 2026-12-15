@@ -741,6 +741,87 @@ do {
         eq(e.historyRefreshAvailableAt(for: "1"), t0.addingTimeInterval(10), "refresh after min_poll_seconds")
     }
 
+    // A stopped source keeps its earlier matches: lower sources do not take
+    // its channels, and nothing is sent to it.
+    do {
+        let clock = FakeClock(t0)
+        let a = FakeService(), b = FakeService()
+        a.stations = ["Hits 1": "sxm:hits1"]
+        b.stations = ["Hits 1": "b:hits1", "Pop": "b:pop"]
+        a.entries["sxm:hits1"] = entry("r1", [track("A", t0 - 10)])
+        let router = Router()
+        router.services = ["a.test": a, "b.test": b]
+        let e = makeEngine(router, clock)
+        e.update(config: cfg([src("a", "a.test"), src("b", "b.test")]), channels: [ch("1", "Hits 1")])
+        e.setListening("1")
+        await e.settle()
+        eq(e.assignments["1"]?.source, "a", "a matched")
+        a.sticky["/v1/nowplaying"] = (401, #"{"error":"unauthorized"}"#, [:])
+        clock.advance(31); e.tick(); await e.settle()
+        eq(e.report(sourceKey: "a")?.stopped, .refused, "a refused the token")
+        let sent = a.requests.count
+        b.requests = []
+        e.update(config: cfg([src("a", "a.test"), src("b", "b.test")]), channels: [ch("1", "Hits 1"), ch("2", "Pop")])
+        await e.settle()
+        eq(a.requests.count, sent, "nothing sent to the stopped source")
+        eq(e.assignments["1"]?.source, "a", "its cached match stands")
+        let bKeys = (b.requests.last?.body["channels"] as? [[String: Any]])?.compactMap { $0["key"] as? String }
+        eq(bKeys, ["2"], "b is offered only the new channel")
+
+        // The Delay sheet's request respects the stop too.
+        let h = await e.history(for: "1")
+        check({ if case .failure(.stopped(.refused)) = h { return true }; return false }(), "history: stopped")
+        eq(a.requests.count, sent, "history sent nothing")
+    }
+
+    // The Delay sheet waits for min_poll_seconds and for backoff.
+    do {
+        let clock = FakeClock(t0)
+        let a = FakeService()
+        a.stations = ["Hits 1": "sxm:hits1"]
+        a.entries["sxm:hits1"] = entry("r1", [track("A", t0 - 10)])
+        let router = Router()
+        router.services = ["a.test": a]
+        let e = makeEngine(router, clock)
+        e.update(config: cfg([src("a", "a.test")]), channels: [ch("1", "Hits 1")])
+        e.setListening("1")
+        await e.settle()
+        let polls = a.count("/v1/nowplaying")
+        clock.advance(3)
+        let early = await e.history(for: "1")
+        eq(early, .failure(.waiting(until: t0.addingTimeInterval(10))), "3 s after a poll: wait for min_poll_seconds")
+        eq(a.count("/v1/nowplaying"), polls, "nothing sent")
+        clock.advance(8)
+        a.queued["/v1/nowplaying"] = [(429, "", ["retry-after": "100"])]
+        let limited = await e.history(for: "1")
+        check({ if case .failure(.failed(.status(429, _, _))) = limited { return true }; return false }(), "a 429")
+        let blocked = await e.history(for: "1")
+        eq(blocked, .failure(.waiting(until: t0.addingTimeInterval(111))), "then Retry-After")
+        clock.advance(101)
+        let ok = await e.history(for: "1")
+        eq((try? ok.get())?.map(\.title), ["A"], "after it, the list")
+    }
+
+    // What the lock screen follows: every shown field, never t.
+    do {
+        let base = RadioNowPlaying(channelKey: "1", track: RadioTrack(title: "A", startedAt: t0), onAirTime: t0, stationLogoURL: nil)
+        var later = base
+        later.onAirTime = t0 + 30
+        eq(later.displayKey, base.displayKey, "t moving does not change it")
+        var art = base
+        art.track.artworkURL = URL(string: "https://a/1.jpg")
+        check(art.displayKey != base.displayKey, "artwork corrected")
+        var dur = base
+        dur.track.duration = 200
+        check(dur.displayKey != base.displayKey, "duration corrected")
+        var sub = base
+        sub.track.subtitle = "SJ 3 - LA 6"
+        check(sub.displayKey != base.displayKey, "subtitle corrected")
+        var logo = base
+        logo.stationLogoURL = URL(string: "https://l/1.png")
+        check(logo.displayKey != base.displayKey, "station logo changed")
+    }
+
     // Turning it off drops the cached matches.
     do {
         let clock = FakeClock(t0)

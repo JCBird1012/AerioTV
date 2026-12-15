@@ -212,12 +212,10 @@ final class RadioNowPlayingCenter: ObservableObject {
         recompute()
     }
 
-    /// `t` moves every second; republish only when the track changes.
+    /// `t` moves every second; republish only when what is shown changes.
     private func recompute() {
         let next = engine.listeningKey.flatMap { engine.nowPlaying(for: $0) }
-        if next?.channelKey != current?.channelKey || next?.track != current?.track {
-            current = next
-        }
+        if next?.displayKey != current?.displayKey { current = next }
     }
 
     // MARK: Lag (section 5.4)

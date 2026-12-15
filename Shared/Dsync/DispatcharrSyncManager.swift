@@ -848,10 +848,14 @@ final class DispatcharrSyncManager: ObservableObject {
         return DsyncCoexistence.owns(category, activeIsDispatcharr: active != nil, dispatcharrSyncOn: isEnabled, firstPullDoneForUser: done)
     }
 
-    /// The same test `build` applies: no local sources and no consumed
-    /// server copy, so this device never creates the category.
+    /// The same test `build` applies (no local sources, no consumed server
+    /// copy), and no local edit waiting to be sent. A pending edit, turning
+    /// the sources off included, still goes through the GET and the merge
+    /// before the PUT: a copy another device wrote since the last pull may
+    /// be older than it, and then the edit must be written over it.
     private func radioMetadataHasNothingToWrite(_ s: DsyncSession) -> Bool {
-        guard rawOf(s, .radioMetadata)?["data"]?.asObject == nil, let id = UUID(uuidString: s.playlistId) else { return false }
+        guard !isDirty(s, .radioMetadata), rawOf(s, .radioMetadata)?["data"]?.asObject == nil,
+              let id = UUID(uuidString: s.playlistId), !RadioMetadataStore.isPending(id) else { return false }
         return !RadioMetadataStore.settings(for: id).isOn
     }
 
@@ -1644,7 +1648,12 @@ final class DispatcharrSyncManager: ObservableObject {
         // A forced replace builds row categories from local alone.
         let base: DsyncObject? = force && DsyncCoexistence.FORCE_ROW_KEYS.contains(key) ? nil : raw?["data"]?.asObject
         let now = Self.nowS()
-        guard let data = await build(s, key, base: base, now: now) else { return }
+        guard let data = await build(s, key, base: base, now: now) else {
+            // radioMetadata: the server has no copy and this device has no
+            // sources, so the pending edit is already true there.
+            if key == .radioMetadata, session === s { markSent(s, key) }
+            return
+        }
         guard session === s else { return }
         if force && s.manual.contains(key) {
             debugLog("[DSYNC] manual push \(key.suffix) rows=\(DsyncCoexistence.rowCount(key, data))")

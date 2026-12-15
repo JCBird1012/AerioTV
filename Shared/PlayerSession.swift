@@ -2270,7 +2270,7 @@ final class RadioModeSession: ObservableObject {
         // A new song from the channel's radio metadata source: the lock
         // screen follows it (tvOS has no 1 s tick to notice it).
         RadioNowPlayingCenter.shared.$current
-            .map { $0.map { "\($0.channelKey)|\($0.track.title)|\($0.track.startedAt.timeIntervalSince1970)" } }
+            .map { $0?.displayKey }
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
@@ -2734,7 +2734,7 @@ final class RadioModeSession: ObservableObject {
     }
 
     private func nowPlayingKey(_ ch: ChannelDisplayItem, _ lines: (title: String?, sub: String?), _ song: RadioNowPlaying?) -> String {
-        let s = song.map { "\($0.track.title)|\($0.secondLine ?? "")|\($0.track.startedAt.timeIntervalSince1970)" } ?? ""
+        let s = song?.displayKey ?? ""
         return "\(ch.id)|\(lines.title ?? "")|\(lines.sub ?? "")|\(isFailed)|\(isBuffering && !isFailed)|\(s)"
     }
 

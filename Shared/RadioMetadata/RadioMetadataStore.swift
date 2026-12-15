@@ -84,10 +84,14 @@ enum RadioMetadataStore {
         if new.isOn || origin != .user { ud.set(true, forKey: seenKey(playlistID)) }
         if unchanged { return }
         // Tokens of removed sources go with them (section 4.2: removing a
-        // source drops what AerioTV holds for it).
+        // source drops what AerioTV holds for it), the iCloud Keychain copy
+        // included: a removal applied from iCloud, Dispatcharr Sync, or a
+        // handoff is a removal everywhere, and one that came from a device
+        // without iCloud Keychain (Android) would otherwise leave that copy
+        // where nothing can reach it any more.
         let kept = Set(new.sources.map(\.key))
-        for s in old.sources where !kept.contains(s.key) {
-            deleteToken(for: s.id, includingSynced: origin == .user)
+        for s in old.sources where !kept.contains(s.key) && !isUsed(s.key, outside: playlistID) {
+            deleteToken(for: s.id, includingSynced: true)
         }
         if origin == .user {
             ud.set(Double(Date().timeIntervalSince1970 * 1000), forKey: editedAtKey(playlistID))
@@ -113,7 +117,7 @@ enum RadioMetadataStore {
     /// `keepingTokensFor` (sources another playlist took over in a merge).
     static func removeAll(for playlistID: UUID, keepingTokensFor kept: Set<String> = []) {
         let s = settings(for: playlistID)
-        for source in s.sources where !kept.contains(source.key) {
+        for source in s.sources where !kept.contains(source.key) && !isUsed(source.key, outside: playlistID) {
             deleteToken(for: source.id, includingSynced: true)
         }
         let ud = UserDefaults.standard
@@ -168,6 +172,18 @@ enum RadioMetadataStore {
         KeychainHelper.delete(tokenKey(sourceID))
         if includingSynced { KeychainHelper.delete(tokenKey(sourceID), synchronizable: true) }
         UserDefaults.standard.removeObject(forKey: tokenChangedAtKey(sourceID))
+    }
+
+    /// Whether another playlist on this device has the source (one copied
+    /// over in a merge): its token stays.
+    private static func isUsed(_ sourceKey: String, outside playlistID: UUID) -> Bool {
+        let prefix = "radioMetadata."
+        let own = settingsKey(playlistID)
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) && key != own {
+            guard let id = UUID(uuidString: String(key.dropFirst(prefix.count))) else { continue }
+            if settings(for: id).sources.contains(where: { $0.key == sourceKey }) { return true }
+        }
+        return false
     }
 
     /// Every source id of every playlist on this device (for the iCloud
