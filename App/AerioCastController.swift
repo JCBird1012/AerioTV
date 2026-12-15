@@ -3413,10 +3413,13 @@ struct RemoteSessionSheet: View {
     @State private var contentHeight: CGFloat = 320
     @State private var liveWindow: RemoteSeekWindow?
     @State private var showOptions = false
+    @State private var showWhichSong = false
     /// Observes only this channel's now/next cell (the programme block
     /// reads the store directly at its TimelineView tick).
     @StateObject private var nowNext = GuideNowNextWatch()
     @ObservedObject private var channelStore = ChannelStore.shared
+    /// Radio Mode's song line (docs/RadioMetadataSource.md 5.5).
+    @ObservedObject private var radioMeta = RadioNowPlayingCenter.shared
     @AppStorage(SkipIntervals.backKey) private var skipBackSeconds = SkipIntervals.defaultBack
     @AppStorage(SkipIntervals.forwardKey) private var skipForwardSeconds = SkipIntervals.defaultForward
     @Environment(\.dismiss) private var dismiss
@@ -3574,6 +3577,14 @@ struct RemoteSessionSheet: View {
                     Label("Options", systemImage: "list.bullet")
                         .foregroundStyle(.white)
                 } background: { Color.white.opacity(0.12) } action: { showOptions = true }
+                // Radio Mode on a matched channel: set the source's Delay
+                // by ear (docs/RadioMetadataSource.md 5.1).
+                if transport == .radio, let id = channelID, radioMeta.isMatched(id) {
+                    wideButton {
+                        Label(RadioMetadataCopy.whichSongStarted, systemImage: "music.note.list")
+                            .foregroundStyle(.white)
+                    } background: { Color.white.opacity(0.12) } action: { showWhichSong = true }
+                }
             }
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.4)
@@ -3615,6 +3626,11 @@ struct RemoteSessionSheet: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .sheet(isPresented: $showWhichSong) {
+            if let id = channelID {
+                RadioDelayByEarView(channelID: id, channelName: channelName)
+            }
+        }
     }
 
     /// Radio Mode on a failed stream: the player overlay's error text,
@@ -3667,6 +3683,12 @@ struct RemoteSessionSheet: View {
                 .scaledFont(.title3.weight(.bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
+            if transport == .radio, let line = radioMeta.trackLine(for: channelID) {
+                Text(line)
+                    .scaledFont(.subheadline)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(2)
+            }
             Text(statusText)
                 .scaledFont(.subheadline)
                 .foregroundStyle(Color.contrastText(accent))
@@ -5661,6 +5683,9 @@ struct RemoteSessionCard: View {
 
     let transport: Transport
     let title: String
+    /// Radio Mode: the song on air, from the channel's radio metadata
+    /// source (docs/RadioMetadataSource.md 5.5), under the channel name.
+    var trackLine: String? = nil
     let status: String
     var artURL: String? = nil
     let isPlaying: Bool
@@ -5709,6 +5734,11 @@ struct RemoteSessionCard: View {
                 Text(title)
                     .scaledFont(.subheadline.weight(.bold))
                     .lineLimit(1)
+                if let trackLine {
+                    Text(trackLine)
+                        .scaledFont(.caption)
+                        .lineLimit(1)
+                }
                 Text(status)
                     .scaledFont(.caption)
                     .foregroundStyle(Color.contrastText(ThemeManager.shared.accent))

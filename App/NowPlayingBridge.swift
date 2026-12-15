@@ -48,6 +48,10 @@ final class NowPlayingBridge {
     /// without a reconfigure.
     private var overrideProgramStart: Date?
     private var overrideProgramEnd: Date?
+    /// False while the card shows a radio song (docs/RadioMetadataSource.md
+    /// 5.5): without its own bounds it keeps the live chip rather than the
+    /// guide programme's timeline, which would not be the song's.
+    private var useGuideBounds = true
 
     /// Convenience for live channels: builds title / program subtitle /
     /// channel-logo artwork / program-relative timeline straight from a
@@ -93,6 +97,7 @@ final class NowPlayingBridge {
         isLive: Bool,
         programStart: Date? = nil,
         programEnd: Date? = nil,
+        useGuideBounds: Bool = true,
         onPlay: @escaping () -> Void,
         onPause: @escaping () -> Void,
         onSeek: ((TimeInterval) -> Void)?,
@@ -109,6 +114,7 @@ final class NowPlayingBridge {
         self.currentIsLive = isLive
         self.overrideProgramStart = programStart
         self.overrideProgramEnd = programEnd
+        self.useGuideBounds = useGuideBounds
 
         #if DEBUG
         print("[NowPlaying] configure: title=\"\(title)\" subtitle=\"\(subtitle ?? "nil")\" isLive=\(isLive)")
@@ -272,7 +278,7 @@ final class NowPlayingBridge {
     private func programBounds() -> (duration: Double, elapsed: Double)? {
         var start = overrideProgramStart
         var end = overrideProgramEnd
-        if start == nil || end == nil,
+        if start == nil || end == nil, useGuideBounds,
            let id = NowPlayingManager.shared.playingItem?.id,
            let channel = ChannelStore.shared.channels.first(where: { $0.id == id }) {
             start = channel.currentProgramStart
@@ -294,6 +300,7 @@ final class NowPlayingBridge {
         currentIsLive = false
         overrideProgramStart = nil
         overrideProgramEnd = nil
+        useGuideBounds = true
         // #43: clear the active-app signal so the relayed widget dismisses.
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

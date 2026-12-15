@@ -1,6 +1,8 @@
 # Radio metadata source (v1)
 
-**Status:** draft proposal, 2026-12-10. Not implemented on either platform.
+**Status:** draft, 2026-12-10. Apple implements the first step of section
+5.5 (listening), with every sync path of section 5.2, since 2026-12-14.
+Android does not implement it yet.
 AerioTV for Apple and AerioTV for Android both implement this contract. This
 file is meant to be identical in both repos at `docs/RadioMetadataSource.md`,
 like `docs/DeviceSetupHandoff.md`, so change both in the same session. Where
@@ -439,7 +441,7 @@ the history shows the regular EPG text (section 5.4).
 Apple storage: the `radioMetadata` object (section 5.2) in UserDefaults keyed
 by the playlist's UUID, the same pattern as
 `catchupTimeOffsetMinutes.<playlist UUID>`. Each token in the Keychain as
-`radioMetadataToken_<source id>`: a local item, plus a synchronizable copy
+`radioMetadataToken_<source id, uppercase>`: a local item, plus a synchronizable copy
 under the same rules as `apiKey_<id>` and `password_<id>` (section 5.2).
 
 A Test action runs `GET /v1` against every source, then a full resolve pass,
@@ -619,6 +621,7 @@ First step (listening):
 | System media controls (Apple: lock screen and Control Center) | Title = track title, artist = track artist, else `subtitle`, album = channel name. Artwork = `artwork_url`, falling back to the channel logo. With `duration`, a progress bar whose elapsed time is `t` minus `started_at` (section 5.4), so it follows the delayed audio. |
 | Radio Mode card and sheet (phones and tablets) | Track line under the channel name |
 | Radio Mode banner (TVs) | Track line under the channel name |
+| Full-screen player, a radio channel playing alone (its audio-only card) | Track line in place of "Audio Only" |
 
 Later step (browsing): the "now" line of radio rows in the Live TV list,
 search results, and the current cell of a radio channel in the guide. The

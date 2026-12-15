@@ -503,5 +503,36 @@ do {
     eq(ScannedCode.otherServerMessage, "This user code is for a different Dispatcharr server.", "other server copy")
 }
 
+// MARK: - radioMetadata (docs/RadioMetadataSource.md 5.2, DeviceSetupHandoff.md Payload)
+
+do {
+    typealias RM = SetupProtocol.RadioMetadataPart
+    let rm = RM(sources: [.init(id: "3F2A6C1E-8B4D-4C2A-9E1F-0A7B5C3D2E10", url: "http://192.168.1.10:8080", delaySeconds: 45, token: "tok"),
+                          .init(id: "9C1D4E2B-7A3F-4B6C-8D0E-1F2A3B4C5D6E", url: "http://192.168.1.10:8081")],
+                minRefreshSeconds: 60, liveUpdates: true)
+    let pl = SetupProtocol.PlaylistPart(type: "m3u", name: "Radio", url: "http://h/p.m3u", radioMetadata: rm)
+    let payload = SetupProtocol.Payload(playlist: pl)
+    let json = String(decoding: SetupProtocol.encodePayload(payload), as: UTF8.self)
+    check(json.contains(#""radioMetadata":{"liveUpdates":true,"minRefreshSeconds":60,"sources":["#), "radioMetadata on the wire")
+    check(json.contains(#""token":"tok""#), "a source's token when set")
+    eq(json.components(separatedBy: "\"token\"").count - 1, 1, "no token key on a source without one")
+    eq(SetupProtocol.decodePayload(SetupProtocol.encodePayload(payload))?.playlist.radioMetadata, rm, "round trip")
+    check(!String(decoding: SetupProtocol.encodePayload(.init(playlist: .init(type: "m3u", name: "a", url: "b"))), as: UTF8.self)
+            .contains("radioMetadata"), "absent when not set")
+
+    let sparse = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":{"sources":[{"id":"X","url":"http://x"}]}}}"#
+    let d = SetupProtocol.decodePayload(Data(sparse.utf8))?.playlist.radioMetadata
+    eq(d?.minRefreshSeconds, 30, "missing minRefreshSeconds: default")
+    eq(d?.liveUpdates, false, "missing liveUpdates: default")
+    eq(d?.sources.first?.delaySeconds, 0, "missing delaySeconds: default")
+    let bad = #"{"playlist":{"type":"m3u","name":"a","url":"b","radioMetadata":"oops"}}"#
+    let b = SetupProtocol.decodePayload(Data(bad.utf8))
+    check(b != nil && b?.playlist.radioMetadata == nil, "a malformed radioMetadata is dropped, the setup still applies")
+
+    let dpl = SetupProtocol.PlaylistPart(type: "dispatcharr", name: "Home", url: "http://127.0.0.1:1",
+                                         credential: .init(apiKey: "K"), id: "S", radioMetadata: rm)
+    check(FixLogin.payload(dpl, receiverPlaylistID: "T")?.playlist.radioMetadata == nil, "Fix Login leaves radioMetadata out")
+}
+
 print("\(checks) checks, \(failures) failures")
 if failures == 0 { print("ALL TESTS PASSED") } else { exit(1) }

@@ -6467,9 +6467,23 @@ struct AVPlayerMultiviewTile: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .padding(.horizontal, 16)
-                        Text("Audio Only")
-                            .scaledFont(.subheadline)
-                            .foregroundColor(.gray)
+                        // A radio channel playing alone: the song on air
+                        // from its radio metadata source, when one is known
+                        // (docs/RadioMetadataSource.md 5.5).
+                        RadioNowPlayingReader { meta in
+                            if let line = meta.trackLine(for: channelID) {
+                                Text(line)
+                                    .scaledFont(.subheadline)
+                                    .foregroundColor(.white.opacity(0.85))
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                                    .padding(.horizontal, 16)
+                            } else {
+                                Text("Audio Only")
+                                    .scaledFont(.subheadline)
+                                    .foregroundColor(.gray)
+                            }
+                        }
                     }
                 }
                 .frame(width: rect.width, height: rect.height)

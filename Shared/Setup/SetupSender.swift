@@ -868,7 +868,9 @@ enum SetupSender {
             channelProfileIds: server.type == .dispatcharrAPI ? server.dispatcharrProfileIDList : [],
             credential: cred.isEmpty ? nil : cred,
             // The receiver keeps this id: one playlist, one id on every device.
-            id: server.id.uuidString)
+            id: server.id.uuidString,
+            // Radio metadata sources, every playlist type, only when set.
+            radioMetadata: RadioMetadataStore.handoffPart(for: server.id))
         // Xtream Codes and M3U send the playlist only.
         guard server.type == .dispatcharrAPI else { return SetupProtocol.Payload(playlist: playlist) }
         // The default profile always, then the chosen profiles that carry a sign-in

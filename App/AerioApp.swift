@@ -1567,6 +1567,9 @@ struct RootView: View {
                 _ = SetupSourceCoordinator.shared
                 // iCloud side of Dispatcharr Sync coexistence: backup format and the launch retry.
                 CloudSnapshotSync.shared.start()
+                // Radio metadata sources: idle until a playlist has one
+                // (docs/RadioMetadataSource.md).
+                RadioNowPlayingCenter.shared.start()
                 if !hasCompletedOnboarding && !hasAnySource {
                     showOnboarding = true
                 }
@@ -2400,6 +2403,7 @@ struct RootView: View {
                                      winnerPendingApiKey: pendingKeys[twin.id.uuidString] ?? "")
             } else {
                 local.deleteCredentialsFromKeychain()
+                RadioMetadataStore.removeAll(for: local.id)
                 ProfileManager.shared.playlistDeleted(id)
                 modelContext.delete(local)
                 DebugLogger.shared.log(

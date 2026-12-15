@@ -2267,6 +2267,16 @@ final class RadioModeSession: ObservableObject {
                 }
             }
             .store(in: &bag)
+        // A new song from the channel's radio metadata source: the lock
+        // screen follows it (tvOS has no 1 s tick to notice it).
+        RadioNowPlayingCenter.shared.$current
+            .map { $0.map { "\($0.channelKey)|\($0.track.title)|\($0.track.startedAt.timeIntervalSince1970)" } }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.refreshNowPlayingIfChanged() }
+            }
+            .store(in: &bag)
         #if os(iOS)
         // Lock screen / Control Center Stop while Radio Mode is on (Play /
         // Pause come from NowPlayingBridge as for any playback).
@@ -2715,27 +2725,64 @@ final class RadioModeSession: ObservableObject {
         return ((t?.isEmpty == false) ? t : nil, (sub?.isEmpty == false) ? sub : nil)
     }
 
+    /// The song on air at the delayed audio's moment, from the channel's
+    /// radio metadata source (docs/RadioMetadataSource.md 5.4), while the
+    /// stream plays.
+    private func radioSong(_ ch: ChannelDisplayItem) -> RadioNowPlaying? {
+        guard !isFailed, !isBuffering else { return nil }
+        return RadioNowPlayingCenter.shared.nowPlaying(for: ch.id)
+    }
+
+    private func nowPlayingKey(_ ch: ChannelDisplayItem, _ lines: (title: String?, sub: String?), _ song: RadioNowPlaying?) -> String {
+        let s = song.map { "\($0.track.title)|\($0.secondLine ?? "")|\($0.track.startedAt.timeIntervalSince1970)" } ?? ""
+        return "\(ch.id)|\(lines.title ?? "")|\(lines.sub ?? "")|\(isFailed)|\(isBuffering && !isFailed)|\(s)"
+    }
+
     private func publishNowPlaying() {
         guard isActive, let ch = channel else { return }
         let lines = nowAiringLines(ch)
         let failed = isFailed
         let buffering = isBuffering && !failed
-        publishedNowPlayingKey = "\(ch.id)|\(lines.title ?? "")|\(lines.sub ?? "")|\(failed)|\(buffering)"
-        // Title = channel, subtitle (artist) = program, album = the
-        // program's episode subtitle. Live stream: the LIVE bar, no times.
-        NowPlayingBridge.shared.configure(
-            title: ch.name,
-            // Failed stream: the player's wording, never the program as if
-            // it were playing.
-            subtitle: failed ? PlaybackFailureCopy.title : (buffering ? "Buffering" : (lines.title ?? "AerioTV")),
-            artworkURL: ch.logoURL,
-            duration: nil,
-            isLive: true,
-            onPlay: { RadioModeSession.shared.handlePlayPauseCommand(pause: false) },
-            onPause: { RadioModeSession.shared.handlePlayPauseCommand(pause: true) },
-            onSeek: nil,
-            programLine: failed ? nil : lines.sub
-        )
+        let song = radioSong(ch)
+        publishedNowPlayingKey = nowPlayingKey(ch, lines, song)
+        if let song {
+            // A song from the radio metadata source (5.5): title = track,
+            // artist = artist else subtitle, album = channel name, artwork
+            // = the track's, else the channel logo. With a duration, the
+            // bar's elapsed time is t minus started_at, so it follows the
+            // delayed audio.
+            let start = Date().addingTimeInterval(-song.elapsed)
+            NowPlayingBridge.shared.configure(
+                title: song.track.title,
+                subtitle: song.secondLine,
+                artworkURL: song.track.artworkURL ?? RadioNowPlayingCenter.shared.logo(for: ch),
+                duration: nil,
+                isLive: true,
+                programStart: song.track.duration.map { _ in start },
+                programEnd: song.track.duration.map { start.addingTimeInterval($0) },
+                useGuideBounds: false,
+                onPlay: { RadioModeSession.shared.handlePlayPauseCommand(pause: false) },
+                onPause: { RadioModeSession.shared.handlePlayPauseCommand(pause: true) },
+                onSeek: nil,
+                programLine: ch.name
+            )
+        } else {
+            // Title = channel, subtitle (artist) = program, album = the
+            // program's episode subtitle. Live stream: the LIVE bar, no times.
+            NowPlayingBridge.shared.configure(
+                title: ch.name,
+                // Failed stream: the player's wording, never the program as if
+                // it were playing.
+                subtitle: failed ? PlaybackFailureCopy.title : (buffering ? "Buffering" : (lines.title ?? "AerioTV")),
+                artworkURL: RadioNowPlayingCenter.shared.logo(for: ch),
+                duration: nil,
+                isLive: true,
+                onPlay: { RadioModeSession.shared.handlePlayPauseCommand(pause: false) },
+                onPause: { RadioModeSession.shared.handlePlayPauseCommand(pause: true) },
+                onSeek: nil,
+                programLine: failed ? nil : lines.sub
+            )
+        }
         #if os(iOS)
         // iOS draws Stop in the center when it is the only enabled
         // transport command it sees; keep Stop registered but make sure
@@ -2746,14 +2793,14 @@ final class RadioModeSession: ObservableObject {
         cc.togglePlayPauseCommand.isEnabled = true
         #endif
         publishPlaybackRate()
-        debugLog("[RADIO] now playing -> \(ch.name) | \(failed ? PlaybackFailureCopy.title : (lines.title ?? "AerioTV"))")
+        debugLog("[RADIO] now playing -> \(ch.name) | \(song != nil ? "song" : failed ? PlaybackFailureCopy.title : (lines.title ?? "AerioTV"))")
     }
 
-    /// 1 s tick: republish when the program (or channel) changed.
+    /// 1 s tick (iOS) and a new radio song: republish when the program,
+    /// song, or channel changed.
     private func refreshNowPlayingIfChanged() {
         guard isActive, let ch = channel else { return }
-        let lines = nowAiringLines(ch)
-        let key = "\(ch.id)|\(lines.title ?? "")|\(lines.sub ?? "")|\(isFailed)|\(isBuffering && !isFailed)"
+        let key = nowPlayingKey(ch, nowAiringLines(ch), radioSong(ch))
         if key != publishedNowPlayingKey { publishNowPlaying() }
     }
 

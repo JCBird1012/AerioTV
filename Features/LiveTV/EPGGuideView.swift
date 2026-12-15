@@ -10711,7 +10711,10 @@ struct RadioModeBannerSlot: View {
     @ObservedObject private var themeLive = ThemeManager.shared
     @ObservedObject private var radio = RadioModeSession.shared
     @ObservedObject private var store = MultiviewStore.shared
+    /// The song line and the source's logo (docs/RadioMetadataSource.md 5.5).
+    @ObservedObject private var radioMeta = RadioNowPlayingCenter.shared
     @FocusState private var returnFocused: Bool
+    @State private var showWhichSong = false
     /// False in the guide grid: Radio Mode start keeps focus on the cell the
     /// user chose (EPGGuideView logs "[FOCUS] radio start keep").
     var takesFocusOnAppear: Bool = true
@@ -10730,7 +10733,7 @@ struct RadioModeBannerSlot: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.black.opacity(0.25))
-                if let url = ch.logoURL {
+                if let url = radioMeta.logo(for: ch) {
                     AsyncImage(url: DispatcharrRequestGate.unlessHeld(url)) { $0.resizable().scaledToFit() } placeholder: {
                         Image(systemName: RadioModeSession.menuSymbol)
                             .foregroundColor(.accentPrimary)
@@ -10747,6 +10750,12 @@ struct RadioModeBannerSlot: View {
                     .scaledFont(.system(size: 15, weight: .semibold))
                     .foregroundColor(.textPrimary)
                     .lineLimit(1)
+                if let line = radioMeta.trackLine(for: ch.id) {
+                    Text(line)
+                        .scaledFont(.system(size: 13))
+                        .foregroundColor(.textPrimary)
+                        .lineLimit(1)
+                }
                 Text(radio.isFailed ? "\(radio.statusLine) \u{00B7} \(radio.retryLine)" : radio.statusLine)
                     .scaledFont(.system(size: 13))
                     .foregroundColor(Color.contrastText(.textSecondary))
@@ -10795,6 +10804,26 @@ struct RadioModeBannerSlot: View {
             .onAppear {
                 guard takesFocusOnAppear else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { returnFocused = true }
+            }
+            // A matched channel: set its source's Delay by ear
+            // (docs/RadioMetadataSource.md 5.1).
+            if radioMeta.isMatched(ch.id) {
+                Button {
+                    showWhichSong = true
+                } label: {
+                    Image(systemName: "music.note.list")
+                        .scaledFont(.system(size: 22, weight: .medium))
+                        .foregroundColor(Color.contrastText(.accentPrimary))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 13)
+                        .background(Capsule().stroke(Color.accentPrimary, lineWidth: 1))
+                }
+                .buttonStyle(TVNoHighlightButtonStyle())
+                .tvFocusRingShape(.capsule)
+                .accessibilityLabel(RadioMetadataCopy.whichSongStarted)
+                .fullScreenCover(isPresented: $showWhichSong) {
+                    RadioDelayByEarView(channelID: ch.id, channelName: ch.name)
+                }
             }
             Button {
                 radio.stop(reason: "banner Stop")

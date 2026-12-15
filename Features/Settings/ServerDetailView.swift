@@ -233,6 +233,8 @@ func performServerCascadeDelete(_ server: ServerConnection,
     VODStore.shared.clear()
     debugLog("[PLAYLIST] delete: cancelled VOD loads and sweeps for \(name)")
     server.deleteCredentialsFromKeychain()
+    // Radio metadata sources, their tokens, and the device's matches.
+    RadioMetadataStore.removeAll(for: deletedID)
     // Display-only account facts for the permissions section.
     DispatcharrAccountFactsStore.clear(deletedID)
     // The default profile's recorded account and any profile sign-in hold (ProfileHostHold).
@@ -371,6 +373,15 @@ func performPlaylistMerge(loser: ServerConnection, into winner: ServerConnection
         if !facts.username.isEmpty { DispatcharrAccountFactsStore.save(facts, for: winner.id) }
     }
     if plan.copyCatchupOffset, let o = offset(loser) { ud.set(o, forKey: CatchupSupport.timeOffsetKey(serverID: winner.id)) }
+    // Radio metadata sources follow the same rule as the catch-up offset:
+    // the loser's move over when the winner has none. Tokens are keyed by
+    // source id, so the winner's sources keep theirs when the loser goes.
+    let loserRadio = RadioMetadataStore.settings(for: loser.id)
+    if loserRadio.isOn, !RadioMetadataStore.settings(for: winner.id).isOn {
+        RadioMetadataStore.save(loserRadio, for: winner.id, origin: .user)
+    }
+    RadioMetadataStore.removeAll(for: loser.id,
+                                 keepingTokensFor: Set(RadioMetadataStore.settings(for: winner.id).sources.map(\.key)))
     if plan.copyRecordingDestination { winner.defaultRecordingDestinationRaw = loser.defaultRecordingDestinationRaw }
     if plan.makeWinnerActive {
         for s in servers where s.id != winner.id { s.isActive = false }
@@ -890,6 +901,17 @@ struct ServerDetailView: View {
                 }
                 #endif
 
+                // Radio metadata sources (docs/RadioMetadataSource.md 5.1):
+                // a per-playlist setting, every playlist type.
+                Section {
+                    NavigationLink {
+                        RadioMetadataSettingsView(server: server)
+                    } label: {
+                        RadioMetadataSettingsRow(server: server)
+                    }
+                    .listRowBackground(Color.cardBackground)
+                }
+
                 // MARK: EPG Cache (per-playlist)
                 //
                 // Per-playlist "nuke + re-fetch" action. Lives here
@@ -1104,6 +1126,14 @@ struct ServerDetailView: View {
             ) {
                 SettingsRow(icon: "pencil", iconColor: .accentPrimary,
                             title: "Edit Playlist")
+            }
+
+            TVSettingsNavRow(
+                destination: RadioMetadataSettingsView(server: server)
+                    .trackedAsClassicSettingsChild(RadioMetadataCopy.pageTitle),
+                logTitle: RadioMetadataCopy.pageTitle
+            ) {
+                RadioMetadataSettingsRow(server: server)
             }
 
             TVSettingsTileActionRow(

@@ -1077,6 +1077,22 @@ final class RadioMetadataEngine {
         return self.config?.sources.compactMap { report(sourceKey: $0.key) } ?? []
     }
 
+    /// One `GET /v1`, outside any session: what Settings reports when a
+    /// source's URL or token is saved (section 4.1).
+    nonisolated static func probeInfo(transport: RadioMetadataTransport, url: URL, token: String?,
+                                      userAgent: String) async -> Result<RadioMetadataServiceInfo, RadioMetadataFailure> {
+        let request = RadioMetadataRequest.make(base: url, path: "/v1", method: "GET", body: nil, token: token,
+                                                userAgent: userAgent, timeout: RadioMetadataRules.requestTimeout)
+        do {
+            let resp = try await transport.send(request)
+            guard resp.status == 200 else { return .failure(.from(status: resp.status, headers: resp.headers, body: resp.body)) }
+            guard let info = RadioMetadataServiceInfo.parse(resp.body) else { return .failure(.unexpectedBody) }
+            return .success(info)
+        } catch {
+            return .failure(.from(error))
+        }
+    }
+
     // MARK: Plumbing
 
     private func send(_ s: SourceState, method: String, path: String, body: Data?) async -> Result<RadioMetadataHTTPResponse, RadioMetadataFailure> {

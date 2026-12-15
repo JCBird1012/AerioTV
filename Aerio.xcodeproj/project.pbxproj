@@ -436,6 +436,24 @@
 		D5C0DA7A000000000000020A /* DsyncManagerRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C0DA7A000000000000000A /* DsyncManagerRules.swift */; };
 		D5C0DA7A0000000000000109 /* DispatcharrAppDataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C0DA7A0000000000000009 /* DispatcharrAppDataClient.swift */; };
 		D5C0DA7A0000000000000209 /* DispatcharrAppDataClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5C0DA7A0000000000000009 /* DispatcharrAppDataClient.swift */; };
+		5AD10E7A0000000000000101 /* RadioMetadataWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000001 /* RadioMetadataWire.swift */; };
+		5AD10E7A0000000000000201 /* RadioMetadataWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000001 /* RadioMetadataWire.swift */; };
+		5AD10E7A0000000000000102 /* RadioMetadataSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000002 /* RadioMetadataSettings.swift */; };
+		5AD10E7A0000000000000202 /* RadioMetadataSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000002 /* RadioMetadataSettings.swift */; };
+		5AD10E7A0000000000000103 /* RadioMetadataTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000003 /* RadioMetadataTransport.swift */; };
+		5AD10E7A0000000000000203 /* RadioMetadataTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000003 /* RadioMetadataTransport.swift */; };
+		5AD10E7A0000000000000104 /* RadioMetadataEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000004 /* RadioMetadataEngine.swift */; };
+		5AD10E7A0000000000000204 /* RadioMetadataEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000004 /* RadioMetadataEngine.swift */; };
+		5AD10E7A0000000000000105 /* RadioMetadataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000005 /* RadioMetadataStore.swift */; };
+		5AD10E7A0000000000000205 /* RadioMetadataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000005 /* RadioMetadataStore.swift */; };
+		5AD10E7A0000000000000106 /* RadioNowPlayingCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000006 /* RadioNowPlayingCenter.swift */; };
+		5AD10E7A0000000000000206 /* RadioNowPlayingCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000006 /* RadioNowPlayingCenter.swift */; };
+		5AD10E7A0000000000000107 /* RadioMetadataUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000007 /* RadioMetadataUI.swift */; };
+		5AD10E7A0000000000000207 /* RadioMetadataUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000007 /* RadioMetadataUI.swift */; };
+		5AD10E7A0000000000000108 /* RadioMetadataSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000008 /* RadioMetadataSettingsView.swift */; };
+		5AD10E7A0000000000000208 /* RadioMetadataSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000008 /* RadioMetadataSettingsView.swift */; };
+		5AD10E7A0000000000000109 /* RadioDelayByEarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000009 /* RadioDelayByEarView.swift */; };
+		5AD10E7A0000000000000209 /* RadioDelayByEarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD10E7A0000000000000009 /* RadioDelayByEarView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -724,6 +742,15 @@
 		D5C0DA7A000000000000000B /* DsyncSettingsMap.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DsyncSettingsMap.swift; sourceTree = "<group>"; };
 		D5C0DA7A000000000000000A /* DsyncManagerRules.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DsyncManagerRules.swift; sourceTree = "<group>"; };
 		D5C0DA7A0000000000000009 /* DispatcharrAppDataClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DispatcharrAppDataClient.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000001 /* RadioMetadataWire.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataWire.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000002 /* RadioMetadataSettings.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataSettings.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000003 /* RadioMetadataTransport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataTransport.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000004 /* RadioMetadataEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataEngine.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000005 /* RadioMetadataStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataStore.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000006 /* RadioNowPlayingCenter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioNowPlayingCenter.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000007 /* RadioMetadataUI.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataUI.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000008 /* RadioMetadataSettingsView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioMetadataSettingsView.swift; sourceTree = "<group>"; };
+		5AD10E7A0000000000000009 /* RadioDelayByEarView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RadioDelayByEarView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -808,6 +835,7 @@
 		2E9487FE5F10365DAD5FCB23 /* LiveTV */ = {
 			isa = PBXGroup;
 			children = (
+				5AD10E7A0000000000000009 /* RadioDelayByEarView.swift */,
 				94C2469FCAE37105952DCC28 /* ChannelListView.swift */,
 				E1A2B3C4D5E6F70890AB1234 /* EPGGuideView.swift */,
 				E7BA4153D0B047D0BF40ACEE /* ProgramInfoView.swift */,
@@ -1113,6 +1141,7 @@
 		C649153244EE1ED5FDBD86C0 /* Settings */ = {
 			isa = PBXGroup;
 			children = (
+				5AD10E7A0000000000000008 /* RadioMetadataSettingsView.swift */,
 				2C791BC8B23CD3EAA3E65BE1 /* AppearanceSettingsView.swift */,
 				5E7AC29D180954F5DB932FF1 /* TVSettingsSplitView.swift */,
 				5E791F286A06CD88BBA7B4C9 /* SettingsDestination.swift */,
@@ -1264,6 +1293,7 @@
 		FF2BFAF9459BFB3B8F20DCC8 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				5AD10E7A0000000000000F00 /* RadioMetadata */,
 				C0468D189001A88A939DDF96 /* Setup */,
 				68C828711A3654526E9E9D04 /* ViewModels */,
 				A144EEEE5555EEEE5555EEEE /* AerioObjC */,
@@ -1335,6 +1365,20 @@
 				D5C0DA7A000000000000000A /* DsyncManagerRules.swift */,
 			);
 			path = Dsync;
+			sourceTree = "<group>";
+		};
+		5AD10E7A0000000000000F00 /* RadioMetadata */ = {
+			isa = PBXGroup;
+			children = (
+				5AD10E7A0000000000000001 /* RadioMetadataWire.swift */,
+				5AD10E7A0000000000000002 /* RadioMetadataSettings.swift */,
+				5AD10E7A0000000000000003 /* RadioMetadataTransport.swift */,
+				5AD10E7A0000000000000004 /* RadioMetadataEngine.swift */,
+				5AD10E7A0000000000000005 /* RadioMetadataStore.swift */,
+				5AD10E7A0000000000000006 /* RadioNowPlayingCenter.swift */,
+				5AD10E7A0000000000000007 /* RadioMetadataUI.swift */,
+			);
+			path = RadioMetadata;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -1596,6 +1640,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5AD10E7A0000000000000201 /* RadioMetadataWire.swift in Sources */,
+				5AD10E7A0000000000000202 /* RadioMetadataSettings.swift in Sources */,
+				5AD10E7A0000000000000203 /* RadioMetadataTransport.swift in Sources */,
+				5AD10E7A0000000000000204 /* RadioMetadataEngine.swift in Sources */,
+				5AD10E7A0000000000000205 /* RadioMetadataStore.swift in Sources */,
+				5AD10E7A0000000000000206 /* RadioNowPlayingCenter.swift in Sources */,
+				5AD10E7A0000000000000207 /* RadioMetadataUI.swift in Sources */,
+				5AD10E7A0000000000000208 /* RadioMetadataSettingsView.swift in Sources */,
+				5AD10E7A0000000000000209 /* RadioDelayByEarView.swift in Sources */,
 				61AC54DD611AB8A912D13900 /* SetUpTvView.swift in Sources */,
 				169119F5C074E675E5D95C35 /* QrScanViews.swift in Sources */,
 				56EF1741BB4C83D40D0972A2 /* UserQrViews.swift in Sources */,
@@ -1799,6 +1852,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5AD10E7A0000000000000101 /* RadioMetadataWire.swift in Sources */,
+				5AD10E7A0000000000000102 /* RadioMetadataSettings.swift in Sources */,
+				5AD10E7A0000000000000103 /* RadioMetadataTransport.swift in Sources */,
+				5AD10E7A0000000000000104 /* RadioMetadataEngine.swift in Sources */,
+				5AD10E7A0000000000000105 /* RadioMetadataStore.swift in Sources */,
+				5AD10E7A0000000000000106 /* RadioNowPlayingCenter.swift in Sources */,
+				5AD10E7A0000000000000107 /* RadioMetadataUI.swift in Sources */,
+				5AD10E7A0000000000000108 /* RadioMetadataSettingsView.swift in Sources */,
+				5AD10E7A0000000000000109 /* RadioDelayByEarView.swift in Sources */,
 				840687943FCCCE62BDED11A2 /* SetUpTvView.swift in Sources */,
 				E3A2ED87A113140BDF2CF848 /* QrScanViews.swift in Sources */,
 				1E52BA0F9DE582AE9E4493F3 /* UserQrViews.swift in Sources */,

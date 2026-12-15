@@ -227,14 +227,18 @@ enum SetupProtocol {
         /// The sender's playlist id (2026-11-10): the receiver keeps it, so the
         /// same playlist has one id on every device. Absent from older senders.
         var id: String? = nil
+        /// The playlist's radio metadata sources, sent only when it has some;
+        /// absent leaves the receiver's untouched. Never in Fix Login.
+        var radioMetadata: RadioMetadataPart? = nil
 
         init(type: String, name: String, url: String, xmltvUrl: String? = nil, localUrl: String? = nil,
              userAgent: String? = nil, guideDays: Int = 7, catchupOffsetMinutes: Int = 0, vodEnabled: Bool = true,
-             channelProfileIds: [Int] = [], credential: Credential? = nil, id: String? = nil) {
+             channelProfileIds: [Int] = [], credential: Credential? = nil, id: String? = nil,
+             radioMetadata: RadioMetadataPart? = nil) {
             self.type = type; self.name = name; self.url = url; self.xmltvUrl = xmltvUrl; self.localUrl = localUrl
             self.userAgent = userAgent; self.guideDays = guideDays; self.catchupOffsetMinutes = catchupOffsetMinutes
             self.vodEnabled = vodEnabled; self.channelProfileIds = channelProfileIds; self.credential = credential
-            self.id = id
+            self.id = id; self.radioMetadata = radioMetadata
         }
 
         init(from decoder: Decoder) throws {
@@ -251,6 +255,47 @@ enum SetupProtocol {
             channelProfileIds = try c.decodeIfPresent([Int].self, forKey: .channelProfileIds) ?? []
             credential = try c.decodeIfPresent(Credential.self, forKey: .credential)
             id = try c.decodeIfPresent(String.self, forKey: .id)
+            // A malformed object is dropped, never the whole setup.
+            radioMetadata = (try? c.decodeIfPresent(RadioMetadataPart.self, forKey: .radioMetadata)) ?? nil
+        }
+    }
+
+    /// docs/RadioMetadataSource.md section 5.2, the `radioMetadata` object,
+    /// plus each source's `token` when it has one (the payload is sealed).
+    /// A field missing from it takes its default.
+    struct RadioMetadataPart: Codable, Equatable, Sendable {
+        struct Source: Codable, Equatable, Sendable {
+            var id: String
+            var url: String
+            var delaySeconds: Int = 0
+            var token: String? = nil
+
+            init(id: String, url: String, delaySeconds: Int = 0, token: String? = nil) {
+                self.id = id; self.url = url; self.delaySeconds = delaySeconds; self.token = token
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = try c.decode(String.self, forKey: .id)
+                url = try c.decode(String.self, forKey: .url)
+                delaySeconds = (try? c.decodeIfPresent(Int.self, forKey: .delaySeconds)) ?? 0
+                token = (try? c.decodeIfPresent(String.self, forKey: .token)) ?? nil
+            }
+        }
+
+        var sources: [Source] = []
+        var minRefreshSeconds: Int = 30
+        var liveUpdates: Bool = false
+
+        init(sources: [Source], minRefreshSeconds: Int = 30, liveUpdates: Bool = false) {
+            self.sources = sources; self.minRefreshSeconds = minRefreshSeconds; self.liveUpdates = liveUpdates
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            sources = (try? c.decodeIfPresent([Source].self, forKey: .sources)) ?? []
+            minRefreshSeconds = (try? c.decodeIfPresent(Int.self, forKey: .minRefreshSeconds)) ?? 30
+            liveUpdates = (try? c.decodeIfPresent(Bool.self, forKey: .liveUpdates)) ?? false
         }
     }
 
@@ -514,6 +559,8 @@ enum FixLogin {
         var p = playlist
         p.id = id
         p.credential = cred
+        // Left out so its tokens are not sent (DeviceSetupHandoff.md, Fix Login).
+        p.radioMetadata = nil
         return SetupProtocol.Payload(playlist: p, profiles: [], sync: nil, mode: SetupProtocol.modeFixLogin)
     }
 

@@ -7170,20 +7170,26 @@ struct MainTabView: View {
             if radio.isActive, let ch = radio.channel, let ps = multiviewStore.audioProgressStore {
                 // Radio Mode: the cast card's slot and style, with its
                 // Play / Pause transport (Android's radio card has one).
-                ProgressStoreReader(progress: ps) { p in
-                    RemoteSessionCard(
-                        transport: .radio,
-                        title: ch.name,
-                        status: radio.statusLine,
-                        artURL: ch.logoURL?.absoluteString,
-                        isPlaying: (!p.isPaused || radio.isBuffering) && !radio.isFailed,
-                        showTransport: true,
-                        detailLines: radio.isFailed ? [radio.retryLine] : [],
-                        onTap: { showRadioSheet = true },
-                        onTogglePlayPause: { radio.togglePause() },
-                        onStop: { radio.stop(reason: "card Stop") },
-                        onRetry: radio.isFailed ? { radio.retryNow(source: "card") } : nil
-                    )
+                // The song on air rides under the channel name, and a
+                // channel without a playlist logo gets its source's
+                // (docs/RadioMetadataSource.md 5.5).
+                RadioNowPlayingReader { meta in
+                    ProgressStoreReader(progress: ps) { p in
+                        RemoteSessionCard(
+                            transport: .radio,
+                            title: ch.name,
+                            trackLine: meta.trackLine(for: ch.id),
+                            status: radio.statusLine,
+                            artURL: meta.logo(for: ch)?.absoluteString,
+                            isPlaying: (!p.isPaused || radio.isBuffering) && !radio.isFailed,
+                            showTransport: true,
+                            detailLines: radio.isFailed ? [radio.retryLine] : [],
+                            onTap: { showRadioSheet = true },
+                            onTogglePlayPause: { radio.togglePause() },
+                            onStop: { radio.stop(reason: "card Stop") },
+                            onRetry: radio.isFailed ? { radio.retryNow(source: "card") } : nil
+                        )
+                    }
                 }
             } else {
                 remoteSessionCardContent
@@ -7365,7 +7371,7 @@ struct MainTabView: View {
                     mode: radio.isBuffering ? .connecting : .playing,
                     channelName: ch.name,
                     statusText: radio.statusLine,
-                    artURL: ch.logoURL?.absoluteString,
+                    artURL: RadioNowPlayingCenter.shared.logo(for: ch)?.absoluteString,
                     channelID: ch.id,
                     isPlaying: (!p.isPaused || radio.isBuffering) && !radio.isFailed,
                     item: ch,

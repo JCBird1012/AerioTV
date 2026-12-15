@@ -286,6 +286,11 @@ final class SetupApplyModel: ObservableObject {
         if server.type != .m3uPlaylist {
             UserDefaults.standard.set(pl.catchupOffsetMinutes, forKey: CatchupSupport.timeOffsetKey(serverID: server.id))
         }
+        // Radio metadata sources, every playlist type; absent leaves this
+        // device's untouched.
+        if let rm = pl.radioMetadata {
+            RadioMetadataStore.applyHandoff(rm, to: server.id)
+        }
         let pid = server.id.uuidString
         var skipped = 0
         if isD && !p.profiles.isEmpty {
