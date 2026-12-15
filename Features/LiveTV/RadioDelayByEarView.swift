@@ -37,9 +37,15 @@ struct RadioDelayByEarView: View {
         Task { await load() }
     }
 
-    private func load() async {
+    /// Refresh: a pending wait gives way to a load now. Never called from
+    /// the wait itself, which would cancel the request it is about to send.
+    private func reload() {
         waitTask?.cancel()
         waitTask = nil
+        Task { await load() }
+    }
+
+    private func load() async {
         loading = true
         failure = nil
         let r = await center.engine.history(for: channelID)
@@ -56,6 +62,7 @@ struct RadioDelayByEarView: View {
             waitTask = Task {
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 guard !Task.isCancelled else { return }
+                waitTask = nil
                 await load()
             }
         case .failure(.stopped(let stop)):
@@ -119,7 +126,7 @@ struct RadioDelayByEarView: View {
     /// Refresh, no sooner than `min_poll_seconds` after the last request.
     private var refreshButton: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
-            Button(RadioMetadataCopy.refresh) { Task { await load() } }
+            Button(RadioMetadataCopy.refresh) { reload() }
                 .disabled(loading || setLine != nil || ctx.date < refreshAt)
         }
     }
