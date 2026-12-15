@@ -87,7 +87,7 @@ service second. Each radio channel uses the first source that matches it
   | Name | Owner | Meaning |
   |------|-------|---------|
   | `key` | AerioTV | The channel's id in AerioTV (Apple: `ChannelDisplayItem.id`). The service echoes it back and never interprets it. Unique within one request. |
-  | `id` | Service | A station, e.g. `sxm:8208`. AerioTV never parses it. It must stay stable while the station exists, because AerioTV caches resolve results. It only needs to be unique within one service: AerioTV keeps ids per source. |
+  | `id` | Service | A station, e.g. `sxm:hits1` (ids in this file are made up; each service picks its own scheme). AerioTV never parses it. It must stay stable while the station exists, because AerioTV caches resolve results. It only needs to be unique within one service: AerioTV keeps ids per source. |
 
 ## 4. Endpoints
 
@@ -160,7 +160,7 @@ Response:
 {
   "catalog": "2026-12-10T15:00:00Z",
   "channels": {
-    "1042": { "id": "sxm:8208", "name": "SiriusXM Hits 1" },
+    "1042": { "id": "sxm:hits1", "name": "SiriusXM Hits 1", "logo_url": "https://example.invalid/logo/hits1.png" },
     "1043": null
   }
 }
@@ -171,10 +171,17 @@ Response:
 - Several keys may map to the same `id` (an HD and an SD copy of a channel).
 - `name` in a match is optional. Settings uses it to show what each channel
   matched.
-- `catalog` is optional, an opaque version of the service's station list and
-  matching rules. It reappears in section 4.3 and 4.4 responses; when it
+- `logo_url` in a match is optional: the station's logo, an absolute http or
+  https URL, square, 300 px or larger preferred. AerioTV keeps it with the
+  match and uses it only for a channel the playlist gives no logo
+  (section 5.5). The playlist's logo always wins. A changed logo comes with
+  a changed `catalog`.
+- `catalog` is optional, an opaque version of the service's station list,
+  logos, and matching rules. It reappears in section 4.3 and 4.4 responses; when it
   differs from the value AerioTV resolved against, AerioTV resolves again.
-  Absent means it never changes.
+  Absent means it never changes. A service whose ids can change (lost
+  state, a new id scheme) sends `catalog` and changes it whenever they do,
+  so AerioTV resolves again instead of polling ids that no longer exist.
 
 With several sources, AerioTV resolves lazily, in list order:
 
@@ -194,8 +201,8 @@ change, that source has no cached match for the affected channel and it
 continues to the next source.
 
 While the app is active, AerioTV retries a failed source's resolve on the
-section 4.5 backoff, except after a 400, 401, or 403, which wait for the user
-to change something. The first success from that source, the retry or any
+section 4.5 backoff, except after a 401 or 403, which wait for the user to
+change something, and a 400, which waits as section 4.5 says. The first success from that source, the retry or any
 other request, runs the whole pass again from the top, so priority comes
 back.
 
@@ -225,30 +232,30 @@ no source matched.
 Request:
 
 ```json
-{ "ids": ["sxm:8208", "sxm:8206"], "known": { "sxm:8208": "9a12", "sxm:8206": "b41c" }, "history_seconds": 150 }
+{ "ids": ["sxm:hits1", "sxm:rock"], "known": { "sxm:hits1": "9a12", "sxm:rock": "b41c" }, "history_seconds": 150 }
 ```
 
 | Field | Type | Required | Meaning |
 | ------- | ------ | ---------- | --------- |
 | `ids` | array of string | Yes | 1 to `max_ids` station ids, without duplicates |
 | `known` | object | No | Station id to the `rev` AerioTV holds for it. The service leaves out a station whose `rev` still matches. AerioTV leaves out a station it needs in full, for example after the Delay or the player's lag (section 5.4) grows and it needs more history. |
-| `history_seconds` | integer | No | Default 0. Return every track whose time on air overlaps the last `history_seconds`, not only the current one. Clamped to `max_history_seconds`. |
+| `history_seconds` | integer | No | Default 0. Return every track whose time on air overlaps the last `history_seconds`, not only the current one. 0 means only the track on air now, so during a break `tracks` is empty. Clamped to `max_history_seconds`. |
 
-Response (here `sxm:8208` is unchanged, so it is left out):
+Response (here `sxm:hits1` is unchanged, so it is left out):
 
 ```json
 {
   "poll_after": 24,
   "catalog": "2026-12-10T15:00:00Z",
   "channels": {
-    "sxm:8206": {
+    "sxm:rock": {
       "rev": "c07e",
       "tracks": [
         {
           "title": "Please Forgive Me",
           "artist": "Bryan Adams",
           "album": "So Far So Good",
-          "artwork_url": "https://example.invalid/art/8206.jpg",
+          "artwork_url": "https://example.invalid/art/rock.jpg",
           "kind": "song",
           "started_at": "2026-12-10T15:02:11Z"
         },
@@ -277,8 +284,10 @@ Response (here `sxm:8208` is unchanged, so it is left out):
   from the one in `known`. Otherwise it is left out, and AerioTV keeps what it
   holds for it.
 - An entry replaces everything AerioTV holds for that station.
-- `null` for an id means it is unknown or no longer exists. AerioTV drops it
-  and runs the resolve pass again (section 4.2).
+- `null` for an id means the service has no such station: it never had it,
+  or the station has left its catalog. AerioTV drops it and runs the
+  resolve pass again (section 4.2). A station the service still carries but
+  has nothing to show for is an entry with empty `tracks`, never `null`.
 - AerioTV ignores ids it did not ask for.
 - A service may ignore `known` and `history_seconds` and always send full
   current data. That is valid.
@@ -286,11 +295,12 @@ Response (here `sxm:8208` is unchanged, so it is left out):
 A station entry is `{ "rev": "...", "tracks": [...] }`.
 
 - `rev` is optional and opaque. It changes whenever the station's history
-  changes: a new track, an `ended_at` being set, or a field corrected on any
-  track the service still holds. Tracks ageing out of a window do not count,
-  and `rev` never depends on `history_seconds`, so it changes only when
-  something on air changed. AerioTV may then hold tracks older than its
-  window, which is harmless because section 5.4 picks by time. A hash of
+  changes: a new track, an `ended_at` being set, a field corrected on any
+  track the service still holds, or the entry being emptied or restored
+  around an upstream failure (below). Tracks ageing out of a window do not
+  count, and `rev` never depends on `history_seconds`, so a window moving on
+  never changes it. AerioTV may then hold tracks older than its window,
+  which is harmless because section 5.4 picks by time. A hash of
   every track the service holds for the station works and survives a service
   restart, as long as old tracks are only dropped when a new one starts. A
   hash of the newest track alone is not enough: it misses corrections to
@@ -298,6 +308,14 @@ A station entry is `{ "rev": "...", "tracks": [...] }`.
   it always gets it in full.
 - `tracks` is newest first. An empty array means nothing displayable is known
   (an ad break, or the source has nothing).
+- Freshness is the service's job. AerioTV only sees whether the service
+  answers, not whether the service's upstream still works, so a service that
+  kept serving held tracks after its upstream died would show the last track
+  forever (section 5.4). When a station has had no successful upstream
+  refresh for about 10 minutes, the service sends it with empty `tracks` and
+  a new `rev` until the upstream recovers. A station the upstream simply
+  stops listing while it keeps working (a long song, a quiet channel) keeps
+  its last track; that is not a failure.
 
 Track fields:
 
@@ -311,6 +329,7 @@ Track fields:
 | `artwork_url` | string | No | Absolute http or https URL. Square, 300 px or larger, preferred. |
 | `duration` | number | No | Expected length in seconds, when known. Lets AerioTV draw a progress bar. |
 | `show` | string | No | On-air show name, e.g. a DJ show playing the song |
+| `subtitle` | string | No | One more display line, for any `kind`: a game score ("SJ 3 - LA 6 • Final"), a segment topic, a tagline. Not the show name, which is `show`. |
 | `kind` | string | No | `song`, `talk`, `sports`, or `other`. Unknown values read as `other`. |
 
 Ads, promos, and fillers never appear. The service drops them, and a gap
@@ -327,20 +346,23 @@ uses `Content-Type: text/event-stream` and stays open.
 retry: 5000
 
 event: nowplaying
-data: {"catalog":"2026-12-10T15:00:00Z","channels":{"sxm:8208":{"rev":"9a12","tracks":[...]},"sxm:8206":{"rev":"c07e","tracks":[...]}}}
+data: {"catalog":"2026-12-10T15:00:00Z","channels":{"sxm:hits1":{"rev":"9a12","tracks":[...]},"sxm:rock":{"rev":"c07e","tracks":[...]}}}
 
 : ping
 
 event: nowplaying
-data: {"channels":{"sxm:8206":{"rev":"d211","tracks":[...]}}}
+data: {"channels":{"sxm:rock":{"rev":"d211","tracks":[...]}}}
 
 ```
 
 - The format is the WHATWG HTML "Server-sent events" format. Every event is
   `event: nowplaying`, and its `data` is a section 4.3 response without
   `poll_after`. Events carry no `id` line; `known` does that job.
-- The first event follows the section 4.3 rules for `known`. Each later event
-  carries only the stations that changed.
+- The first event follows the section 4.3 rules for `known`. It is sent as
+  soon as the stream opens, without waiting for an upstream refresh, even
+  when every station matched `known` (`"channels": {}`). It confirms the
+  stream and delivers `catalog`. Each later event carries only the stations
+  that changed.
 - Each event has exactly one `data` line, it is the last line of the event,
   and the JSON in it has no newlines. A client can then act on the `data`
   line alone.
@@ -359,7 +381,7 @@ Error bodies: `{ "error": "<code>", "message": "<text>" }`.
 
 | Status | Code | AerioTV does |
 | -------- | ------ | -------------- |
-| 400 | `bad_request` | Logs it and stops asking this source until its settings or channel descriptors change |
+| 400 | `bad_request` | Logs it and stops asking this source until its settings or channel descriptors change, or the next app session (section 4.1), so a fixed app build recovers without the user doing anything |
 | 401, 403 | `unauthorized` | Stops. Settings shows that the service refused the token. |
 | 413 | `too_many_ids` | Splits the request in half and retries |
 | 429 | `rate_limited` | Waits `Retry-After` seconds, or backs off |
@@ -418,12 +440,17 @@ fails on an HSTS-preloaded domain gets a message to use `https://` or an IP
 address.
 
 Setting the Delay by ear: while a matched radio channel plays, AerioTV offers
-"Which song just started?". It asks the channel's source for that station
-with `history_seconds` set to `max_history_seconds` and lists the tracks,
-newest first. The user picks the one they just heard start, and that
-source's Delay becomes now minus the track's `started_at` minus the player's
-lag (section 5.4), rounded to the second and clamped to 0 to 300. With a service that only has first-seen
-times, the result can be off by up to its upstream refresh interval.
+"Which song just started?". Opening it records the time and the player's lag
+(section 5.4). AerioTV asks the channel's source for that station with
+`history_seconds` set to `max_history_seconds` and lists the tracks, newest
+first. The user picks the one they just heard start, and that source's Delay
+becomes the recorded time minus the track's `started_at` minus the recorded
+lag, rounded to the second and clamped to 0 to 300. A late source may not
+list the song yet, so the sheet offers a refresh, no more often than
+`min_poll_seconds`, with a hint such as "Not listed yet? Wait a moment."
+Waiting does not change the result, because the time was recorded when the
+sheet opened. With a service that only has first-seen times, the result can
+be off by up to its upstream refresh interval.
 
 ### 5.2 Sync
 
@@ -493,7 +520,9 @@ surface shows the data, AerioTV runs the listening interest only.
 `poll_after`, `min_poll_seconds`, `max_ids`, backoff, and Live updates
 streams are all per source.
 
-- Nothing else ever sends a request. Scrolling only reads from memory.
+- Apart from the Test action and the "Which song just started?" sheet
+  (section 5.1), nothing else ever sends a request. Scrolling only reads
+  from memory.
 - When the browsing set first appears, rows show the regular EPG until the
   first response lands.
 - Battery saver (Apple: Low Power Mode) doubles every interval and turns Live
@@ -515,7 +544,8 @@ streams are all per source.
   AerioTV does not ask for it.
 - With Live updates on and `sse` offered, the listening interest uses a
   stream instead of polling. AerioTV closes it when listening stops, and
-  goes back to polling after 3 failed connects in a row. When what the
+  goes back to polling after 3 failed connects in a row. A connect that does
+  not deliver its first event (section 4.4) has failed. When what the
   stream covers changes (the channel playing; its source or station id
   after a resolve pass; its source's Delay; or the data held no longer
   reaching back to `t`, as above), AerioTV closes the stream and, if the
@@ -558,7 +588,9 @@ request that asked for the station, or anything (an event or a `: ping`)
 delivered by an open section 4.4 stream that covers it. A station left out
 of a response because its `rev` matched still counts as a success. So a long
 `poll_after` never expires good data, and data still disappears about 10
-minutes after requests start failing.
+minutes after requests start failing. When the service's own upstream fails
+instead, the service empties the station after about 10 minutes
+(section 4.3), with the same result.
 
 ### 5.5 Where it shows
 
@@ -566,13 +598,17 @@ First step (listening):
 
 | Surface | Change |
 | --------- | -------- |
-| System media controls (Apple: lock screen and Control Center) | Title = track title, artist = track artist, album = channel name. Artwork = `artwork_url`, falling back to the channel logo. With `duration`, a progress bar whose elapsed time is `t` minus `started_at` (section 5.4), so it follows the delayed audio. |
+| System media controls (Apple: lock screen and Control Center) | Title = track title, artist = track artist, else `subtitle`, album = channel name. Artwork = `artwork_url`, falling back to the channel logo. With `duration`, a progress bar whose elapsed time is `t` minus `started_at` (section 5.4), so it follows the delayed audio. |
 | Radio Mode card and sheet (phones and tablets) | Track line under the channel name |
 | Radio Mode banner (TVs) | Track line under the channel name |
 
 Later step (browsing): the "now" line of radio rows in the Live TV list,
 search results, and the current cell of a radio channel in the guide. The
 guide never gets a block per song.
+
+On these surfaces, in both steps, "the channel logo" of a channel the
+playlist gives no logo is its match's `logo_url` (section 4.2). The
+playlist's logo always wins.
 
 Not affected: the EPG disk cache, Multiview tiles, and on Apple, Top Shelf
 and CarPlay lists.
@@ -623,8 +659,26 @@ This section is guidance, not part of the contract.
   as `Bearer`.
 - Record first-seen times when a source has no timestamps, and keep at least
   `max_history_seconds` of history per station.
+- Quiet stations: when a working upstream stops listing a station for a
+  while (a long song, a quiet channel), keep its last item on air until the
+  upstream reports a new one. Answer `null` only for stations that have left
+  your catalog, because `null` makes AerioTV resolve again.
+- Upstream failure: tie expiry to the upstream's health, not to how old a
+  track is (section 4.3). Include the expired state in the `rev` hash, so
+  the emptied entry and the one after recovery each get a new `rev`.
+- Be lenient: AerioTV stops asking after a 400 (section 4.5). De-duplicate
+  `ids` and `key`s, answer an empty `ids` with empty `channels`, clamp
+  numbers that are out of range, and answer 400 only for a body you cannot
+  use (not JSON, or a required field missing or of the wrong type).
+- `catalog`: a short hash of the station list (ids and logos included) and
+  the matching config works. It survives a restart unchanged, and it changes
+  when ids do (section 4.2).
 - Set `poll_after` to the time until your next upstream refresh plus 1 to 5
   seconds of jitter. Asking sooner cannot return anything new.
+- Latency: AerioTV can show a track only once you report it. If your
+  upstream reports tracks later than the stream's lag, the previous track
+  shows at the start of each new one for the difference, and no Delay fixes
+  that. Prefer the fastest upstream.
 - Serve `https://`, or plain `http://` on an IP address, if the host's
   domain is on the HSTS preload list (section 3).
 - Hosting: a standalone service works for every playlist type. A Dispatcharr
@@ -650,11 +704,11 @@ curl -s -X POST http://192.168.1.10:8080/v1/resolve \
 
 curl -s -X POST http://192.168.1.10:8080/v1/nowplaying \
   -H 'Content-Type: application/json' \
-  -d '{"ids":["sxm:8208"],"history_seconds":150}'
+  -d '{"ids":["sxm:hits1"],"history_seconds":150}'
 
 curl -sN -X POST http://192.168.1.10:8080/v1/events \
   -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
-  -d '{"ids":["sxm:8208"]}'
+  -d '{"ids":["sxm:hits1"]}'
 ```
 
 ## 8. Open questions
