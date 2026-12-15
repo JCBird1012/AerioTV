@@ -679,6 +679,11 @@ final class SyncManager: ObservableObject {
                 keychainCleared += 1
             }
         }
+        // Radio metadata source tokens follow the sign-ins
+        // (docs/RadioMetadataSource.md 5.2).
+        for sid in RadioMetadataStore.allSourceIDs(playlistIDs: localServers.map(\.id)) {
+            if KeychainHelper.delete(RadioMetadataStore.tokenKey(sid), synchronizable: true) { keychainCleared += 1 }
+        }
 
         // The launch copy into iCloud Keychain stays done, so a relaunch
         // never re-uploads the sign-ins just cleared; one goes back only
@@ -798,6 +803,12 @@ final class SyncManager: ObservableObject {
                 if KeychainHelper.delete("apiKey_\(id)", synchronizable: true) {
                     keychainCleared += 1
                 }
+            }
+            // Delete Credentials from iCloud also clears the synced radio
+            // metadata tokens and leaves each device's local copy
+            // (docs/RadioMetadataSource.md 5.2).
+            for sid in RadioMetadataStore.allSourceIDs(playlistIDs: localServers.map(\.id)) {
+                if KeychainHelper.delete(RadioMetadataStore.tokenKey(sid), synchronizable: true) { keychainCleared += 1 }
             }
             // The launch copy into iCloud Keychain stays done (matches
             // clearAllICloudData): a relaunch never re-uploads these.
@@ -1707,6 +1718,21 @@ final class SyncManager: ObservableObject {
                 }
             }
         }
+        // Radio metadata source tokens, under the same rules
+        // (docs/RadioMetadataSource.md 5.2).
+        for sid in RadioMetadataStore.allSourceIDs(playlistIDs: servers.filter { !$0.isGone }.map(\.id)) {
+            let slot = RadioMetadataStore.tokenKey(sid)
+            guard let local = KeychainHelper.load(key: slot), !local.isEmpty else { continue }
+            let cloud = KeychainHelper.load(key: slot, synchronizable: true)
+            if CredentialPushRule.shouldCopy(local: local, cloud: cloud,
+                                             localChangedAt: UserDefaults.standard.double(forKey: RadioMetadataStore.tokenChangedAtKey(sid)),
+                                             cloudModifiedAt: KeychainHelper.modificationDate(key: slot, synchronizable: true)?.timeIntervalSince1970,
+                                             rejected: false) {
+                if KeychainHelper.save(local, for: slot, synchronizable: true) { copied += 1 }
+            } else if let cloud, !cloud.isEmpty, cloud != local {
+                keptNewer += 1
+            }
+        }
         debugLog("[SYNC] sign-ins to iCloud Keychain (\(trigger.rawValue)): copied \(copied), kept iCloud's newer \(keptNewer), refused keys skipped \(refused)")
         return copied
     }
@@ -2078,6 +2104,13 @@ final class SyncManager: ObservableObject {
         dict["defaultRecordingDestination"] = server.defaultRecordingDestinationRaw
         dict["vodEnabled"] = server.vodEnabled
         dict["catchupTimeOffsetMinutes"] = CatchupSupport.timeOffsetMinutes(serverID: server.id)
+        // Radio metadata sources (docs/RadioMetadataSource.md 5.2): left
+        // out until the playlist had a source here or this device received
+        // the object, then always the whole object, so turning it off
+        // travels too. Never a token.
+        if let rm = RadioMetadataStore.recordObject(for: server.id) {
+            dict["radioMetadata"] = rm
+        }
         // The Dispatcharr account (users/me) so another device can tell this
         // is the same playlist (one-playlist rule); not a secret.
         if server.type == .dispatcharrAPI {
@@ -2153,7 +2186,10 @@ final class SyncManager: ObservableObject {
             apiKeyChangedAt: dict["_apiKeyChangedAt"] as? TimeInterval ?? 0,
             changedAt: Self.serverRowStamp(dict),
             knownChangedAt: dict["_changedAt"] as? TimeInterval ?? 0,
-            accountUsername: dict["dispatcharrAccountUsername"] as? String ?? ""
+            accountUsername: dict["dispatcharrAccountUsername"] as? String ?? "",
+            // Absent (older sender, or never had sources): nil, and the
+            // receiver keeps its own (docs/RadioMetadataSource.md 5.2).
+            radioMetadata: (dict["radioMetadata"] as? [String: Any]).map(RadioMetadataSettings.init(jsonObject:))
         )
     }
 
@@ -2750,6 +2786,9 @@ struct SyncedServer: Sendable {
     var knownChangedAt: TimeInterval = 0
     /// The Dispatcharr account username, when the sender knew it.
     var accountUsername: String = ""
+    /// The playlist's radio metadata sources; nil when the record leaves
+    /// the object out (docs/RadioMetadataSource.md 5.2).
+    var radioMetadata: RadioMetadataSettings? = nil
 
     /// Applies the optional per-playlist fields to a local server record.
     @MainActor func applyPlaylistSettings(to server: ServerConnection) {
@@ -2757,6 +2796,16 @@ struct SyncedServer: Sendable {
         if let v = vodEnabled { server.vodEnabled = v }
         if let v = catchupTimeOffsetMinutes {
             UserDefaults.standard.set(v, forKey: CatchupSupport.timeOffsetKey(serverID: id))
+        }
+        // A present object replaces this device's sources, except for a
+        // Dispatcharr playlist whose Dispatcharr Sync copy wins (schema
+        // section 10a, Rule 1); the record still carries it as a backup.
+        if let rm = radioMetadata {
+            if server.type == .dispatcharrAPI, DispatcharrSyncManager.shared.ownsRadioMetadata(playlistID: id) {
+                debugLog("[SYNC] radioMetadata in the iCloud record for \(id.uuidString.prefix(8)) not applied: Dispatcharr Sync owns it")
+            } else {
+                RadioMetadataStore.save(rm, for: id, origin: .iCloud)
+            }
         }
     }
 }

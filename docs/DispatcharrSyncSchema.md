@@ -34,8 +34,9 @@ v3 note (2026-11-05): the key is named for the signed-in Dispatcharr user, `<use
 The first device on the new release moves the record once (section 6.5).
 v3 note (2026-12-10): new category `radioMetadata` (section 4.11b): a Dispatcharr playlist's radio
 metadata sources (`docs/RadioMetadataSource.md`), URLs included and tokens never (owner decision:
-source URLs are not secrets). A new category inside the key, so `schemaVersion` stays 3. Not
-implemented yet on either platform.
+source URLs are not secrets). A new category inside the key, so `schemaVersion` stays 3. Apple
+implements it since 2026-12-14 (`DsyncKey.radioMetadata`); Android does not yet, and round-trips it
+untouched as an unknown category.
 
 ## 1. What it is
 
@@ -921,7 +922,7 @@ tmdbKey, and radioMetadata are never trimmed. After the last step still fails: "
 | `RadioModeSession.byDefaultKey` | radioDefault.on | |
 | Keychain `tmdbAPIKey` (iCloud Keychain) | tmdbKey.apiKey | Not in iCloud KVS; `tmdbAPIKeyEditedAt` (UserDefaults, Unix seconds) holds the last local edit time |
 | servers, credentials categories | not synced here | Stay on iCloud, except a Dispatcharr playlist's `radioMetadata` (next row) |
-| The playlist's `radioMetadata` object (iCloud record and UserDefaults, `docs/RadioMetadataSource.md` section 5) | radioMetadata | Not implemented yet. Tokens stay in iCloud Keychain |
+| The playlist's `radioMetadata` object (iCloud record and UserDefaults `radioMetadata.<playlist UUID>`, `docs/RadioMetadataSource.md` section 5) | radioMetadata | `DsyncKey.radioMetadata`; base profile only, gated by Playlists & Servers. Tokens stay in iCloud Keychain |
 
 ### 10.2 Android (DriveSyncManager.kt, SyncSnapshots.kt)
 | Android today | Schema | Notes |

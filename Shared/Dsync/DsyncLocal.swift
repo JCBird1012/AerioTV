@@ -431,6 +431,21 @@ enum DsyncLocal {
         case .tmdbKey: return SHA256.hash(data: Data(tmdbKey().utf8)).map { String(format: "%02x", $0) }.joined()
         case .collections: return collections().map { "\($0.id)|\($0.name)|\($0.placement.rawValue)|\($0.memberIDs)" }.joined(separator: ",")
         case .profiles: return ""
+        case .radioMetadata:
+            guard let pid = UUID(uuidString: playlistId) else { return "" }
+            return String(decoding: RadioMetadataStore.settings(for: pid).jsonData, as: UTF8.self)
         }
+    }
+
+    // MARK: - radioMetadata (schema 4.11b)
+
+    static func radioMetadataValue(_ s: RadioMetadataSettings) -> DsyncPayloads.RadioMetadataValue {
+        .init(sources: s.sources.map { .init(id: $0.id, url: $0.url, delaySeconds: $0.delaySeconds) },
+              minRefreshSeconds: s.minRefreshSeconds, liveUpdates: s.liveUpdates)
+    }
+
+    static func radioMetadataSettings(_ v: DsyncPayloads.RadioMetadataValue) -> RadioMetadataSettings {
+        RadioMetadataSettings(sources: v.sources.map { RadioMetadataSource(id: $0.id, url: $0.url, delaySeconds: $0.delaySeconds) },
+                              minRefreshSeconds: v.minRefreshSeconds, liveUpdates: v.liveUpdates)
     }
 }

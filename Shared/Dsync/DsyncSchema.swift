@@ -16,14 +16,15 @@ import CryptoKit
 
 enum DsyncKey: String, CaseIterable, Sendable {
     case favorites, recents, progress, reminders, watchlist, hiddenTitles, hiddenGroups, groupOrder,
-         settings, remoteMap, radioDefault, collections, profiles, tmdbKey
+         settings, remoteMap, radioDefault, collections, profiles, tmdbKey, radioMetadata
 
     var suffix: String { rawValue }
 
     /// Which Sync Categories toggle gates this key; nil = always (profiles,
     /// and tmdbKey, which syncs whenever Dispatcharr Sync is on; iCloud
     /// Keychain carries it separately, never the iCloud snapshot: section
-    /// 4.13).
+    /// 4.13). radioMetadata has no row of its own: the manager gates it on
+    /// the item that syncs playlists (section 4.11b).
     var category: DsyncCategory? {
         switch self {
         case .favorites, .recents, .collections: return .favorites
@@ -31,7 +32,7 @@ enum DsyncKey: String, CaseIterable, Sendable {
         case .reminders: return .reminders
         case .watchlist, .hiddenTitles: return .watchlist
         case .hiddenGroups, .groupOrder, .settings, .remoteMap, .radioDefault: return .preferences
-        case .profiles, .tmdbKey: return nil
+        case .profiles, .tmdbKey, .radioMetadata: return nil
         }
     }
 
@@ -573,6 +574,45 @@ enum DsyncPayloads {
         base.with(("apiKey", .string(key.trimmingCharacters(in: .whitespacesAndNewlines))))
     }
 
+    // radioMetadata (section 4.11b): the `radioMetadata` object of
+    // docs/RadioMetadataSource.md section 5.2, never a token. A missing
+    // field takes its default; a source without a string id and url is
+    // dropped, as is a second one with the same id (compared without case).
+    // A `sources` member that is not an array is malformed.
+    struct RadioMetadataValue: Equatable, Sendable {
+        struct Source: Equatable, Sendable {
+            var id: String
+            var url: String
+            var delaySeconds: Int
+        }
+        var sources: [Source] = []
+        var minRefreshSeconds = 30
+        var liveUpdates = false
+    }
+    static let RADIO_REFRESH_CHOICES = [15, 30, 60, 120]
+    static func decodeRadioMetadata(_ data: DsyncObject) -> RadioMetadataValue? {
+        var v = RadioMetadataValue()
+        if let raw = data["sources"] {
+            guard let arr = raw.asArray else { return nil }
+            var seen = Set<String>()
+            for e in arr {
+                guard let o = e.asObject, let id = o["id"]?.asStr, !id.isEmpty, let url = o["url"]?.asStr, !url.isEmpty,
+                      seen.insert(id.lowercased()).inserted else { continue }
+                v.sources.append(.init(id: id, url: url, delaySeconds: min(max(o["delaySeconds"]?.asInt ?? 0, 0), 300)))
+            }
+        }
+        if let m = data["minRefreshSeconds"]?.asInt, RADIO_REFRESH_CHOICES.contains(m) { v.minRefreshSeconds = m }
+        if let b = data["liveUpdates"]?.asBool { v.liveUpdates = b }
+        return v
+    }
+    static func encodeRadioMetadata(_ base: DsyncObject?, _ v: RadioMetadataValue) -> DsyncObject {
+        let sources: [DsyncJSON] = v.sources.map {
+            .object(DsyncObject([("id", .string($0.id)), ("url", .string($0.url)), ("delaySeconds", .int($0.delaySeconds))]))
+        }
+        return base.with(("sources", .array(sources)), ("minRefreshSeconds", .int(v.minRefreshSeconds)),
+                         ("liveUpdates", .bool(v.liveUpdates)))
+    }
+
     /// Newest edit wins for the TMDB key, checked when a newer remote value
     /// arrives (section 4.13): true = keep this device's key and send it.
     /// [localEditedAt] is when the key was last set or cleared on this
@@ -893,6 +933,9 @@ enum DsyncCoexistence {
 
     /// No rows, ids, names, or lanes. A primitive is a real value, except groupOrder mode "default" with no order.
     static func isEmptyData(_ key: DsyncKey, _ data: DsyncObject) -> Bool {
+        // radioMetadata: no sources is empty, whatever the other members say
+        // (section 4.11b: a first read of it seeds from local).
+        if key == .radioMetadata { return (data["sources"]?.asArray ?? []).isEmpty }
         if key == .groupOrder {
             let mode = data["mode"]?.asStr ?? "default"
             return mode == "default" && data.filterKeys { $0 != "mode" }.values.allSatisfy(emptyElement)
@@ -942,6 +985,8 @@ enum DsyncCoexistence {
     static func cloudFileFor(_ key: DsyncKey) -> DsyncCategory? {
         switch key {
         case .profiles, .tmdbKey: return nil
+        // The playlist record carries it on iCloud, not a snapshot file.
+        case .radioMetadata: return nil
         case .remoteMap, .radioDefault: return .preferences
         default:
             guard let f = SetupSourceChoice.cloudFile(key.suffix) else { preconditionFailure("no cloud file for \(key.suffix)") }

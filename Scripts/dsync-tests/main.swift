@@ -1399,4 +1399,36 @@ do {
        "a cleared Preferences backup resets converge for all its categories")
 }
 
+// MARK: - radioMetadata (schema 4.11b)
+
+do {
+    let k = DsyncKey.radioMetadata
+    eq(k.suffix, "radioMetadata", "category name")
+    check(k.category == nil, "no Sync Categories row of its own")
+    check(DsyncCoexistence.cloudFileFor(k) == nil, "not in an iCloud snapshot file")
+    check(!DsyncCoexistence.FORCE_KEYS.contains(k), "never forced")
+    check(!DsyncCoexistence.SHARED_CATEGORIES.contains(.playlists), "does not make playlists a shared category")
+
+    let doc = obj(#"{"sources":[{"id":"3F2A6C1E-8B4D-4C2A-9E1F-0A7B5C3D2E10","url":"http://192.168.1.10:8080","delaySeconds":45}],"minRefreshSeconds":30,"liveUpdates":false}"#)
+    let v = DsyncPayloads.decodeRadioMetadata(doc)
+    eq(v?.sources.first?.delaySeconds, 45, "schema example decodes")
+    eq(DsyncPayloads.encodeRadioMetadata(nil, v!), doc, "and encodes back")
+    eq(DsyncJSONEncoder.encode(DsyncPayloads.encodeRadioMetadata(nil, v!)), DsyncJSONEncoder.encode(doc), "byte for byte, in schema order")
+
+    let sparse = DsyncPayloads.decodeRadioMetadata(obj(#"{"sources":[{"id":"A","url":"http://a"},{"id":"a","url":"http://dup"},{"url":"http://no-id"},{"id":"B","url":"http://b","delaySeconds":900}],"minRefreshSeconds":45}"#))
+    eq(sparse?.sources.map(\.id), ["A", "B"], "id-less and same-id (any case) sources dropped")
+    eq(sparse?.sources.last?.delaySeconds, 300, "delay clamped to 300")
+    eq(sparse?.minRefreshSeconds, 30, "45 is not a choice: default")
+    eq(sparse?.liveUpdates, false, "missing liveUpdates: default")
+    check(DsyncPayloads.decodeRadioMetadata(obj(#"{"sources":"x"}"#)) == nil, "sources not an array: malformed")
+    eq(DsyncPayloads.decodeRadioMetadata(obj("{}")), DsyncPayloads.RadioMetadataValue(), "empty object: off, defaults")
+    let base = obj(#"{"sources":[],"future":1}"#)
+    eq(DsyncPayloads.encodeRadioMetadata(base, v!)["future"], .int(1), "unknown members ride along")
+
+    check(DsyncCoexistence.isEmptyData(k, obj(#"{"sources":[],"minRefreshSeconds":60,"liveUpdates":true}"#)), "no sources is empty")
+    check(!DsyncCoexistence.isEmptyData(k, doc), "a source is data")
+    check(DsyncCoexistence.seedFromLocal(k, consumedBefore: false, data: obj(#"{"sources":[]}"#)), "first read of an empty copy seeds from local")
+    check(!DsyncCoexistence.seedFromLocal(k, consumedBefore: true, data: obj(#"{"sources":[]}"#)), "after the first read an empty copy is a real change")
+}
+
 if failures == 0 { print("ALL TESTS PASSED") } else { exit(1) }

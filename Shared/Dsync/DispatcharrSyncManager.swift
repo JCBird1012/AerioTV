@@ -415,6 +415,15 @@ final class DispatcharrSyncManager: ObservableObject {
             debugLog("[DSYNC] profiles: local roster newer than last push, re-sending")
             setDirty(s, .profiles, true)
         }
+        // Radio metadata sources changed under another profile, or between
+        // sessions: the base session weighs them by their edit time
+        // (schema 4.11b).
+        if token.isEmpty, let id = UUID(uuidString: playlistId), RadioMetadataStore.isPending(id) {
+            setDirty(s, .radioMetadata, true)
+            let editedAt = RadioMetadataStore.editedAt(id) / 1000
+            if editedAt > 0 { state.set(k("dirtyAt", s, .radioMetadata), editedAt) }
+            debugLog("[DSYNC] radioMetadata: pending local change, weighed at the pull")
+        }
         let userId = await ProfileManager.shared.ensureUserId(playlistId)
         guard session === s else { return }
         debugLog("[DSYNC] session start playlist=\(playlistId.prefix(8)) user=\(s.profileKey.prefix(8)) userId=\(userId > 0 ? String(userId) : "?")")
@@ -839,12 +848,25 @@ final class DispatcharrSyncManager: ObservableObject {
         return DsyncCoexistence.owns(category, activeIsDispatcharr: active != nil, dispatcharrSyncOn: isEnabled, firstPullDoneForUser: done)
     }
 
+    /// Rule 1 for a playlist's radio metadata sources (schema 4.11b): the
+    /// Dispatcharr Sync copy wins over the iCloud record's once the base
+    /// user's first pull for that playlist has run on this device.
+    func ownsRadioMetadata(playlistID: UUID) -> Bool {
+        guard isEnabled, SyncCategory.servers.isEnabled,
+              DsyncLocal.activeDispatcharrPlaylist()?.id == playlistID else { return false }
+        return state.bool("fpdone|\(playlistID.uuidString)|\(Self.profileKey(""))")
+    }
+
     // MARK: - Per-key enablement
 
     /// Per-item choices: data keys follow their item's on/off; settings is gated per name.
     /// Profiles: written and applied by the local Admin or Standard profile only.
     private func enabled(_ key: DsyncKey, _ s: DsyncSession) -> Bool {
         if key == .settings { return true }
+        // Schema 4.11b: a playlist setting, written and applied by the base
+        // profile only (a sub-profile session round-trips it untouched),
+        // following the item that syncs playlists.
+        if key == .radioMetadata { return isBase(s) && SyncCategory.servers.isEnabled }
         if let item = DsyncItemCatalog.itemForDsync(key.suffix), DsyncLocal.scopes()[item.id] == .off { return false }
         return key == .profiles ? isAdmin(s) : true
     }
@@ -1813,6 +1835,7 @@ final class DispatcharrSyncManager: ObservableObject {
     /// After a successful send: clean, unless untranslated rows stayed local.
     private func markSent(_ s: DsyncSession, _ key: DsyncKey) {
         if s.partial.contains(key) { state.set(k("dirty", s, key), true) } else { setDirty(s, key, false) }
+        if key == .radioMetadata, isBase(s), let id = UUID(uuidString: s.playlistId) { RadioMetadataStore.setPending(id, false) }
         if s.convergeAfterWrite.remove(key) != nil && s.convergeAfterWrite.isEmpty { maybeConverge(s) }
     }
 
@@ -1956,6 +1979,15 @@ final class DispatcharrSyncManager: ObservableObject {
             let apiKey = DsyncLocal.tmdbKey()
             if apiKey.isEmpty && base == nil { return nil }
             return DsyncPayloads.encodeTMDBKey(base, apiKey)
+        case .radioMetadata:
+            // Schema 4.11b: a device with no sources never creates the
+            // category; a fresh empty copy would turn the sources off on
+            // every other device.
+            guard let id = UUID(uuidString: pid) else { return nil }
+            let local = RadioMetadataStore.settings(for: id)
+            if !local.isOn && base == nil { return nil }
+            if base == nil { debugLog("[DSYNC] radioMetadata seeded from local sources=\(local.sources.count)") }
+            return DsyncPayloads.encodeRadioMetadata(base, DsyncLocal.radioMetadataValue(local))
         case .collections:
             let m = DsyncLocal.channelMap(pid)
             let local = DsyncLocal.collections()
@@ -2137,6 +2169,14 @@ final class DispatcharrSyncManager: ObservableObject {
                 debugLog("[DSYNC] tmdbKey: \(remote.isEmpty ? "cleared" : "set") from the server")
             }
             s.signatures[key] = DsyncLocal.signature(key, pid)
+        case .radioMetadata:
+            // Counts only, never a URL. The server value replaces any
+            // pending local value (the merge already weighed its time).
+            guard let v = DsyncPayloads.decodeRadioMetadata(d), let id = UUID(uuidString: pid) else { return .malformed }
+            RadioMetadataStore.save(DsyncLocal.radioMetadataSettings(v), for: id, origin: .dispatcharrSync)
+            RadioMetadataStore.setPending(id, false)
+            s.signatures[key] = DsyncLocal.signature(key, pid)
+            debugLog("[DSYNC] radioMetadata applied sources=\(v.sources.count)")
         case .collections:
             guard let rows = DsyncPayloads.decodeCollections(d) else { return .malformed }
             let m = DsyncLocal.channelMap(pid)
