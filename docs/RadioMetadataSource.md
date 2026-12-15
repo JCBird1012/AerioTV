@@ -179,7 +179,9 @@ Response:
 - `catalog` is optional, an opaque version of the service's station list,
   logos, and matching rules. It reappears in section 4.3 and 4.4 responses; when it
   differs from the value AerioTV resolved against, AerioTV resolves again.
-  Absent means it never changes. A service whose ids can change (lost
+  It is compared only when present: an answer without it leaves the last
+  value alone, so a service that never sends it has a catalog that never
+  changes. A service whose ids can change (lost
   state, a new id scheme) sends `catalog` and changes it whenever they do,
   so AerioTV resolves again instead of polling ids that no longer exist.
 
@@ -371,7 +373,9 @@ data: {"channels":{"sxm:rock":{"rev":"d211","tracks":[...]}}}
   AerioTV detect a dead one.
 - The service may close the stream at any time. AerioTV reconnects after the
   `retry` value (default 5 seconds), with `known` rebuilt from what it holds,
-  so nothing is missed and nothing unchanged is sent again.
+  so nothing is missed and nothing unchanged is sent again. `retry` applies
+  only after a stream that delivered its first event; a failed connect
+  follows section 4.5 (section 5.3).
 - Services behind nginx should send `X-Accel-Buffering: no`, or turn off
   proxy buffering, so events are not held back.
 
@@ -390,7 +394,12 @@ Error bodies: `{ "error": "<code>", "message": "<text>" }`.
 
 A 200 whose body is not the expected JSON (an HTML page from a proxy, a
 captive portal, or a bot challenge) is a failure, never empty data, and
-backs off as for 5xx.
+backs off as for 5xx. So is a JSON object without its `channels` object.
+A missing or invalid `poll_after` (absent, not a number, or below 1) is
+tolerated and read as 0, so the interval falls back to Minimum refresh and
+`min_poll_seconds`. A station entry that is not valid (no `tracks` array, or
+a track without `title` or `started_at`) is ignored and is not a success for
+that station (section 5.4).
 
 All of this applies to the one source that answered. Other sources carry on.
 
@@ -545,7 +554,11 @@ streams are all per source.
 - With Live updates on and `sse` offered, the listening interest uses a
   stream instead of polling. AerioTV closes it when listening stops, and
   goes back to polling after 3 failed connects in a row. A connect that does
-  not deliver its first event (section 4.4) has failed. When what the
+  not deliver its first event (section 4.4) within the stream's timeout
+  (below) has failed; pings do not count toward it. A failed connect is a
+  failed request under section 4.5: a 400, 401, or 403 stops the source, a
+  429 waits for `Retry-After`, and anything else backs off from 15 seconds.
+  When what the
   stream covers changes (the channel playing; its source or station id
   after a resolve pass; its source's Delay; or the data held no longer
   reaching back to `t`, as above), AerioTV closes the stream and, if the
@@ -574,6 +587,11 @@ Delay of the channel's source, minus the player's lag.
   rewind, or in catch-up playback, and shrinks as playback catches up. A
   player that cannot tell uses 0. Only the channel being listened to has a
   lag; every other station uses 0.
+
+Comparing `t`, from the device's clock, with `started_at`, from the
+service's, assumes both clocks are synchronised (NTP). A Delay set by ear
+(section 5.1) also absorbs the device's clock offset, so a Delay synced from
+another device may need setting again on a device whose clock is off.
 
 If `t` is more than `max_history_seconds` before now, AerioTV shows the
 regular EPG text. Otherwise it shows the newest track with `started_at` at
