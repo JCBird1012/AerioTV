@@ -239,6 +239,9 @@ final class RadioMetadataEngine {
     private var passTask: Task<Void, Never>?
     private(set) var lastPassAt: Date?
     private var lastNullPass: Date?
+    /// A `null` arrived inside the 10-minute window: its pass runs then
+    /// (rate-limited, not dropped, as `gone` stations are not polled again).
+    private var nullPassAt: Date?
     private var resolvedSourcesFP: String?
     private var resolvedChannelsFP: String?
     private var channelsFP: String?
@@ -381,6 +384,10 @@ final class RadioMetadataEngine {
             return
         }
         let now = clock()
+        if passTask == nil, let at = nullPassAt, at <= now {
+            lastNullPass = now
+            if passDue == nil { passDue = "a station is gone" }
+        }
         if passTask == nil, let reason = passDue ?? inputsPassReason(now) {
             passDue = nil
             startPass(reason)
@@ -422,6 +429,7 @@ final class RadioMetadataEngine {
             if wake == nil || d < wake! { wake = d }
         }
         if let last = lastPassAt { consider(last.addingTimeInterval(RadioMetadataRules.passEvery)) }
+        consider(nullPassAt)
         for sc in config.sources {
             guard let s = sources[sc.key] else { continue }
             if appActive { consider(s.resolveRetryAt) }
@@ -466,6 +474,9 @@ final class RadioMetadataEngine {
 
     @discardableResult
     private func startPass(_ reason: String) -> Task<Void, Never> {
+        // Any pass covers the nulls seen before it starts; one seen during
+        // it defers another.
+        nullPassAt = nil
         let gen = generation
         let task = Task { [weak self] in
             await self?.runPass(reason: reason, gen: gen)
@@ -874,7 +885,9 @@ final class RadioMetadataEngine {
                 held[k] = nil
                 gone.insert(k)
                 log("[RADIO-META] \(s.key.prefix(8)): \(id) is null: no such station")
-                if lastNullPass == nil || now.timeIntervalSince(lastNullPass!) >= RadioMetadataRules.nullResolveEvery {
+                if let last = lastNullPass, now.timeIntervalSince(last) < RadioMetadataRules.nullResolveEvery {
+                    if nullPassAt == nil { nullPassAt = last.addingTimeInterval(RadioMetadataRules.nullResolveEvery) }
+                } else {
                     lastNullPass = now
                     if passDue == nil { passDue = "a station is gone" }
                 }
@@ -1156,6 +1169,7 @@ final class RadioMetadataEngine {
         passDue = nil
         lastPassAt = nil
         lastNullPass = nil
+        nullPassAt = nil
         resolvedSourcesFP = nil
         resolvedChannelsFP = nil
     }

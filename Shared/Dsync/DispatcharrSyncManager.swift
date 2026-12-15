@@ -848,6 +848,13 @@ final class DispatcharrSyncManager: ObservableObject {
         return DsyncCoexistence.owns(category, activeIsDispatcharr: active != nil, dispatcharrSyncOn: isEnabled, firstPullDoneForUser: done)
     }
 
+    /// The same test `build` applies: no local sources and no consumed
+    /// server copy, so this device never creates the category.
+    private func radioMetadataHasNothingToWrite(_ s: DsyncSession) -> Bool {
+        guard rawOf(s, .radioMetadata)?["data"]?.asObject == nil, let id = UUID(uuidString: s.playlistId) else { return false }
+        return !RadioMetadataStore.settings(for: id).isOn
+    }
+
     /// Rule 1 for a playlist's radio metadata sources (schema 4.11b): the
     /// Dispatcharr Sync copy wins over the iCloud record's once the base
     /// user's first pull for that playlist has run on this device.
@@ -1611,6 +1618,14 @@ final class DispatcharrSyncManager: ObservableObject {
             return
         }
         guard !s.blocked.contains(key), enabled(key, s), let c = s.client else { return }
+        // Schema 4.11b: no sources here and no server copy consumed means
+        // nothing to create, and `build` would return nil. Settled now,
+        // before the GET below, as an absent category is scheduled after
+        // every pull.
+        if key == .radioMetadata, radioMetadataHasNothingToWrite(s) {
+            markSent(s, key)
+            return
+        }
         guard await ensureUserKey(s, c) else {
             retryLater(s, key)
             return

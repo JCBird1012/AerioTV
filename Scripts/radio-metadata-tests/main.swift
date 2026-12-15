@@ -539,6 +539,15 @@ do {
             e.tick(); await e.settle()
         }
         eq(a.count("/v1/resolve"), 2, "not again within 10 minutes")
+        let polls = a.count("/v1/nowplaying")
+        clock.advance(240)
+        e.tick(); await e.settle()
+        eq(a.count("/v1/resolve"), 2, "still inside the window at 540 s")
+        eq(a.count("/v1/nowplaying"), polls, "a gone station is not polled")
+        clock.advance(61)
+        e.tick(); await e.settle(); await e.settle()
+        eq(a.count("/v1/resolve"), 3, "the second null's pass runs when the window ends, not never")
+        check(a.count("/v1/nowplaying") > polls, "and the station is asked for again")
     }
 
     // A changed catalog resolves again; an absent one says nothing.

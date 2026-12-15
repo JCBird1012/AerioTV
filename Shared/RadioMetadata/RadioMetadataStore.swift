@@ -134,11 +134,16 @@ enum RadioMetadataStore {
         "syncCredentialChangedAt.radioMetadataToken.\(sourceID.uppercased())"
     }
 
-    /// The source's token, read in the same order as a playlist's sign-in
-    /// (ServerConnection.resolveCredential). Nil when none.
+    /// The source's token. With Credentials sync on, in the same order as a
+    /// playlist's sign-in (ServerConnection.resolveCredential: the iCloud
+    /// Keychain copy first). With it off, only this device's own copy: a
+    /// token stays on the device it was entered on (section 5.2), so a
+    /// synced copy left from before is never used, and clearing the token
+    /// here really clears it. Nil when none.
     nonisolated static func token(for sourceID: String) -> String? {
-        let t = ServerConnection.resolveCredential(key: tokenKey(sourceID), fallback: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = tokenKey(sourceID)
+        let raw = credentialsSyncOn ? ServerConnection.resolveCredential(key: key, fallback: "") : (KeychainHelper.load(key: key) ?? "")
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
 
